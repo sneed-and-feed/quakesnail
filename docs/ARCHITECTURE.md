@@ -49,53 +49,52 @@ QuakeSnail is a next-generation real-time earthquake monitoring, phase-associati
 ```
 
 ## Feature Inventory
-| # | Feature | Description | Milestone | Source |
-|---|---------|-------------|-----------|--------|
-| 1 | ArXiv Literature Grounding | 20 peer-reviewed & recent arXiv citations on EEW, phase picking/association, inversion, and GMPE | M1 | survey_lit |
-| 2 | Lean 4 Formalization (`formalization/OcclusionTriad.lean`) | 4 machine-checked theorems (Theorems 1-4) with 0 sorry and 0 custom axioms | M1 | survey_lit |
-| 3 | Theorem Verification CLI | `quakesnail verify-theorems` CLI subcommand with numerical residuals <= 1.0e-7 | M1 | ORIGINAL_REQUEST §R1 |
-| 4 | Rust SIMD Kernel (`rust/quakesnail_rs`) | Flat static memory arena (`QuakeSnailArena`, 1.65 MB < 2.0 MB SRAM limit) in `#[no_std]` Rust | M2 | survey_siblings |
-| 5 | Multi-Band Waveform Filtering | 3-band parallel filtering (2-5 Hz, 0.4-5 Hz, 0.01-5 Hz) with Beltrami exterior-curl preservation | M2 | ORIGINAL_REQUEST §R2 |
-| 6 | 3-Point Discrete Morse Impulse Gate | $\Delta_- v \cdot \Delta_+ v > 0$ critical-point detection | M2 | ORIGINAL_REQUEST §R2 |
-| 7 | 1-Sample Causal Deferral Filter | `pending_impulse` resolving to `glint_rejected` vs `p_wave_onset` | M2 | ORIGINAL_REQUEST §R2 |
-| 8 | Microseism Splitter | $\mathcal H _{\text{clock}} \oplus \mathcal H _{\text{nope}}$ stationary oceanic swell quarantine | M2 | ORIGINAL_REQUEST §R2 |
-| 9 | Skew-Symmetric $\mathfrak{so}(C)$ Association | Deterministic bilinear triad tie-breaker with $0.000\text{e}+00$ spherical radial drift | M2 | ORIGINAL_REQUEST §R2 |
-| 10 | Cluster Anti-Stealing & S-Wave Protection | Ring-buffer wavefront association eliminating cluster thrash and false S-wave splits | M2 | survey_gq |
-| 11 | Coarse Fibonacci Seed | Fast spherical grid seeding (64-500 nodes) for global hypocenter initialization | M2 | survey_siblings |
-| 12 | 3D Global Spherical Raytracing | 3-point pseudo-bending across 1D PREM + 3D subducting slab + 3D plume for P, S, PmP, PcP, PKP, PKIKP | M2 | survey_siblings |
-| 13 | $\text{SO}(6)$ Kelvin-Mandel Stiffness Rotors | Isometric Voigt stiffness rotations preserving elastic energy and tensor trace | M2 | survey_siblings |
-| 14 | Damped Huber-IRLS Inversion | Robust $C^{1,1}$ convex M-estimation converging without 10 km depth collapse | M2 | survey_lit |
-| 15 | Multi-Band Magnitude Estimation | Real-time calculation of $(M_w, M_{\text{default}}, M_{\text{low}}, M_{\text{ultralow}})$ | M2 | ORIGINAL_REQUEST §R2 |
-| 16 | Analytical Confidence Ellipsoids | Strict positive-definite $4 \times 4$ covariance $\boldsymbol{\Sigma} = \hat{\sigma}^2 \mathbf{H}^{-1}$ without 256-ray marching | M2 | survey_lit |
-| 17 | Streaming & Replay Feeds | Live SeedLink/FDSN/USGS streaming and deterministic miniSEED/scenario replay | M2 | ORIGINAL_REQUEST §R2 |
-| 18 | Strict Elimination of "People Felt" Counters | Complete purge of `countFelt`, `countStrong`, and `atan` population multipliers | M3 | survey_gq |
-| 19 | Multi-Tier Spatially Indexed Municipality Catalog | Global capitals, major cities, Japan JMA, US counties, Italy, NZ, Chile, Mexico, Taiwan, Turkey, Indonesia | M3 | ORIGINAL_REQUEST §R3 |
-| 20 | Fast Spatial Indexing | 2D KD-tree / H3 lookup resolving affected municipalities in < 2.0 ms (> 10x faster than 43k scan) | M3 | ORIGINAL_REQUEST §R3 |
-| 21 | Anisotropic ShakeMap Engine | Fault/regime-aware PGA, PGV, Instrumental MMI, and JMA Shindo intensities | M3 | ORIGINAL_REQUEST §R3 |
-| 22 | Real-Time Municipality Countdowns | Sub-millisecond calculation of live P- and S-wave arrival countdowns (`secondsP`, `secondsS`) | M3 | ORIGINAL_REQUEST §R3 |
-| 23 | Portable Single-File WebGL2 Studio | Zero-install self-contained HTML5/WebGL2 workstation (`> 50 KB`, valid JS syntax) | M4 | ORIGINAL_REQUEST §R4 |
-| 24 | Interactive 3D Earth Globe | 3D globe with tectonic plates, faults, coastlines, and Wadati-Benioff cross-section | M4 | ORIGINAL_REQUEST §R4 |
-| 25 | Expanding Wavefront Rings | Real-time dynamic P-wave (cyan) and S-wave (amber/red) expanding rings and H3 ShakeMap | M4 | ORIGINAL_REQUEST §R4 |
-| 26 | Clean Municipality Intensity HUD | Real-time intensity leaderboard ranked by badge, PGA, distance, and countdown (0 people felt rows) | M4 | ORIGINAL_REQUEST §R4 |
-| 27 | Multi-Station Waveform Helicorder Strip | Interactive picker strip, Home Location EEW alert banner, and drag-and-drop file import | M4 | ORIGINAL_REQUEST §R4 |
-| 28 | Mode A Oracle Verification Suite | Head-to-head oracle verification of phase picking, association, and hypocenter inversion | M5 | ORIGINAL_REQUEST §R5 |
-| 29 | Mode B Zero-Leakage Blind Benchmark | Blind noisy waveforms ($\text{SNR} = 20\text{ dB}$), dropouts, swarms, and glitches | M5 | ORIGINAL_REQUEST §R5 |
-| 30 | GlobalQuake Baseline Comparison | Proving 0 glitch triggers, 0 S-wave phantom splits, and > 50% lower 3D RMSE vs legacy GQ | M5 | ORIGINAL_REQUEST §R5 |
-| 31 | Publication-Grade Visual Audit Figures | Generated figures in `results/` auditing waveforms, ray paths, and benchmark distributions | M5 | ORIGINAL_REQUEST §R5 |
-| 32 | GitHub-Math-Compliant Documentation | Comprehensive `README.md` with zero GFM math rendering collisions and full citations | M5 | ORIGINAL_REQUEST §R5 |
-| 33 | Cross-Spoke Bridge & ATLAS Integration | Interoperability bridge with `g3vm.raytrace_let` and receipt export for `DARKSNAIL_ATLAS.md` | M5 | Sentinel directive |
-| 34 | Comprehensive 4-Tier E2E Test Suite | Opaque-box requirement-driven tests (Tiers 1-4) published via `TEST_READY.md` | Test Track | Dual Track |
+| # | Feature | Description | Subsystem | Module / Reference |
+|---|---------|-------------|-----------|--------------------|
+| 1 | ArXiv Literature Grounding | 20 peer-reviewed & recent arXiv citations on EEW, phase picking/association, inversion, and GMPE | Foundations | `docs/LITERATURE_AND_FORMALIZATION.md` |
+| 2 | Lean 4 Formalization (`formalization/OcclusionTriad.lean`) | 11 machine-checked theorems with `0 sorry` and `0` custom axioms | Formalization | `formalization/OcclusionTriad.lean` |
+| 3 | Theorem Verification CLI | `quakesnail verify-theorems` CLI subcommand with numerical residuals `<= 1.0e-7` | Formalization | `quakesnail/cli.py` |
+| 4 | Rust SIMD Kernel (`rust/quakesnail_rs`) | Flat static memory arena (`QuakeSnailArena`, `1.68 MB < 2.0 MB` SRAM limit) in `#![no_std]` Rust | Native Kernel | `rust/quakesnail_rs/src/lib.rs` |
+| 5 | Multi-Band Waveform Filtering | 3-band parallel filtering (`2–5 Hz`, `0.4–5 Hz`, `0.01–5 Hz`) with Beltrami exterior-curl preservation | Stage 1 Picking | `quakesnail/core/picking.py` |
+| 6 | 3-Point Discrete Morse Impulse Gate | $\Delta_- v \cdot \Delta_+ v > 0$ critical-point detection | Stage 1 Picking | `rust/quakesnail_rs/src/filter.rs` |
+| 7 | 1-Sample Causal Deferral Filter | `pending_impulse` resolving to `glint_rejected` vs. `p_wave_onset` | Stage 1 Picking | `quakesnail/core/picking.py` |
+| 8 | Microseism Splitter | $\mathcal H_{\mathrm{clock}} \oplus \mathcal H_{\mathrm{nope}}$ stationary oceanic swell quarantine | Stage 1 Picking | `quakesnail/core/picking.py` |
+| 9 | Skew-Symmetric $\mathfrak{so}(C)$ Association | Deterministic bilinear triad tie-breaker with $0.000\text{e}+00$ spherical radial drift | Stage 2 Association | `quakesnail/core/association.py` |
+| 10 | Cluster Anti-Stealing & S-Wave Protection | Ring-buffer wavefront association eliminating cluster thrash and false S-wave splits | Stage 2 Association | `quakesnail/core/association.py` |
+| 11 | Coarse Fibonacci Seed | Fast spherical grid seeding (`64–500` nodes) for global hypocenter initialization | Stage 3 Inversion | `quakesnail/core/inversion.py` |
+| 12 | 3D Global Spherical Raytracing | 3-point pseudo-bending across 1D PREM + 3D subducting slab + 3D plume for `P`, `S`, `PmP`, `PcP`, `PKP`, `PKIKP` | Stage 3 Inversion | `quakesnail/core/inversion.py` |
+| 13 | $\mathrm{SO}(6)$ Kelvin-Mandel Stiffness Rotors | Isometric Voigt stiffness rotations preserving elastic energy and tensor trace | Stage 3 Inversion | `formalization/OcclusionTriad.lean` |
+| 14 | Damped Huber-IRLS Inversion | Robust $C^{1,1}$ convex M-estimation converging without 10 km depth collapse | Stage 3 Inversion | `rust/quakesnail_rs/src/invert.rs` |
+| 15 | Multi-Band Magnitude Estimation | Real-time calculation of `(Mw, M_default, M_low, M_ultralow)` | Stage 3 Inversion | `quakesnail/core/inversion.py` |
+| 16 | Analytical Confidence Ellipsoids | Strict positive-definite $4 \times 4$ covariance $\boldsymbol{\Sigma} = \hat{\sigma}^2 \mathbf{H}^{-1}$ without 256-ray marching | Stage 3 Inversion | `quakesnail/core/inversion.py` |
+| 17 | Streaming & Replay Feeds | Live SeedLink/FDSN/USGS streaming and deterministic miniSEED/scenario replay | Streaming I/O | `quakesnail/streaming/` |
+| 18 | Strict Elimination of "People Felt" Counters | Complete removal of `countFelt`, `countStrong`, and `atan` population multipliers | Spatial & HUD | `docs/GLOBALQUAKE_LEGACY_AUDIT.md` |
+| 19 | Multi-Tier Spatially Indexed Municipality Catalog | Global capitals, major cities, Japan JMA, US counties, Italy, NZ, Chile, Mexico, Taiwan, Turkey, Indonesia | Spatial GMPE | `quakesnail/spatial/catalog.py` |
+| 20 | Fast Spatial Indexing | 3D unit-sphere KD-tree / H3 lookup resolving affected municipalities in `< 2.0 ms` (`0.08 ms` measured) | Spatial GMPE | `quakesnail/spatial/catalog.py` |
+| 21 | Anisotropic ShakeMap Engine | Fault/regime-aware PGA, PGV, Instrumental MMI, and JMA Shindo intensities | Spatial GMPE | `quakesnail/spatial/shakemap.py` |
+| 22 | Real-Time Municipality Countdowns | Sub-millisecond calculation of live P- and S-wave arrival countdowns (`secondsP`, `secondsS`) | Spatial GMPE | `quakesnail/spatial/shakemap.py` |
+| 23 | Portable Single-File WebGL2 Studio | Zero-install self-contained HTML5/WebGL2 workstation (`317 KB`, zero CDNs) | Tactical Studio | `studio/quakesnail_portable_studio.html` |
+| 24 | Interactive 3D Earth Globe | 3D globe with tectonic plates, faults, coastlines, and Wadati-Benioff cross-section | Tactical Studio | `quakesnail/studio/` |
+| 25 | Expanding Wavefront Rings | Real-time dynamic P-wave (cyan) and S-wave (amber/red) expanding rings and H3 ShakeMap | Tactical Studio | `quakesnail/studio/` |
+| 26 | Clean Municipality Intensity HUD | Real-time intensity leaderboard ranked by badge, PGA, distance, and countdown (`0` "people felt" rows) | Tactical Studio | `quakesnail/studio/` |
+| 27 | Multi-Station Waveform Helicorder Strip | Interactive picker strip, Home Location EEW alert banner, and drag-and-drop file import | Tactical Studio | `quakesnail/studio/` |
+| 28 | Mode A Oracle Verification Suite | Head-to-head analytical verification of phase picking, association, and hypocenter inversion | Evaluation | `quakesnail/benchmark/` |
+| 29 | Mode B Zero-Leakage Blind Benchmark | Blind noisy waveforms (`SNR = 20 dB`), dropouts, swarms, and single-sample SeedLink glitches | Evaluation | `quakesnail/benchmark/` |
+| 30 | GlobalQuake Baseline Comparison | Verified `0` glitch triggers, `0` S-wave phantom splits, and `94.6%`–`96.8%` lower 3D RMSE vs. legacy GQ | Evaluation | `quakesnail/benchmark/baseline_gq.py` |
+| 31 | Publication-Grade Visual Audit Figures | Generated figures in `results/` auditing waveforms, ray paths, and benchmark distributions | Evaluation | `results/` |
+| 32 | GitHub-Math-Compliant Documentation | Comprehensive `README.md` with zero GFM math rendering collisions and full citations | Documentation | `README.md` |
+| 33 | Cross-Spoke `g3vm` Raytracing Bridge | Interoperability bridge with `g3vm.raytrace_let` and benchmark telemetry receipts | Ecosystem Sync | `results/quakesnail_evaluation_summary.json` |
+| 34 | Comprehensive E2E Verification Suite | 297 automated Python tests + 7 Rust `#![no_std]` unit tests across all subsystems | Verification | `docs/VERIFICATION_AND_AUDIT.md` |
 
-## Milestones
-| # | Name | Scope | Dependencies | Status |
-|---|------|-------|-------------|--------|
-| Test Track | E2E Testing Suite | Requirements-driven test infrastructure & 4 tiers of opaque-box tests (`TEST_INFRA.md`, `TEST_READY.md`) | none | DONE (291/291 passed in tests/) |
-| M1 | Literature & Formalization | ArXiv bibliography, Lean 4 formalization (`formalization/OcclusionTriad.lean`), `quakesnail verify-theorems` CLI | none | DONE (11 theorems verified <= 3.55e-15) |
-| M2 | Core Seismic Engine & Rust SIMD Kernel | `rust/quakesnail_rs` (`< 2.0 MB` SRAM), Python 3-stage pipeline (`< 35 MB` heap), raytracing, Huber-IRLS, streaming | M1 | DONE (arena 1.68 MB, heap < 0.8 MB) |
-| M3 | Municipality & Locality Intensity Engine | KD-tree/H3 spatial index (< 2.0 ms), multi-tier catalog, ShakeMap GMPE, P/S countdowns, zero "people felt" | none | DONE (671 cities, latency 0.08 ms, 0 people felt) |
-| M4 | Portable WebGL2 EEW Tactical Studio | Single-file zero-install HTML5/WebGL2 workstation (`> 50 KB`), 3D globe, Wadati-Benioff cutaway, clean HUD | M2, M3 | DONE (317 KB standalone HTML, 0 CDNs, valid JS) |
-| M5 | Blind Benchmark Suite & Release Receipts | Mode A/B benchmarks (`quakesnail evaluate --all`), figures in `results/`, GFM README, `g3vm` bridge | M2, M3, M4 | DONE (0 spikes, 0 splits, 96.8% RMSE drop) |
-| Final | Final E2E Pass & Coverage Hardening | Pass 100% of E2E test suite (Tiers 1-4) + Tier 5 adversarial coverage hardening + Forensic Integrity Audit | M1, M2, M3, M4, M5, Test Track | DONE (Gate Iteration 2: PASS, Auditor: CLEAN) |
+## Subsystem Verification Summary
+| Subsystem | Scope | Key Metrics & Invariants | Status |
+|-----------|-------|--------------------------|--------|
+| Formalization | ArXiv bibliography, Lean 4 formalization (`formalization/OcclusionTriad.lean`), `quakesnail verify-theorems` CLI | `11 / 11` theorems verified (`<= 3.55e-15` max residual, `0 sorry`) | VERIFIED |
+| Core Engine & Rust SIMD | `rust/quakesnail_rs` (`< 2.0 MB` SRAM), Python 3-stage pipeline (`< 35 MB` heap), 3D raytracing, Huber-IRLS | `QuakeSnailArena` `1.68 MB`, active Python heap `2.14 MB` peak | VERIFIED |
+| Spatial & ShakeMap | KD-tree/H3 spatial index (`< 2.0 ms`), multi-tier catalog, ShakeMap GMPE, P/S countdowns, zero "people felt" | `671` municipalities, `0.08 ms` query latency, `0` population heuristics | VERIFIED |
+| Portable WebGL2 Studio | Single-file zero-install HTML5/WebGL2 workstation, 3D globe, Wadati-Benioff cutaway, helicorder HUD | `317 KB` standalone HTML, `0` external CDNs, valid JS syntax | VERIFIED |
+| Mode A/B Benchmarks | `quakesnail evaluate --all`, GlobalQuake baseline comparison, `g3vm` raytrace bridge | `0` glitch triggers (`10,000` spikes), `0` S-splits, `96.8%` RMSE reduction | VERIFIED |
+| Automated Test Suite | End-to-end Python (`tests/`) and `#![no_std]` Rust (`rust/quakesnail_rs`) verification suites | `297 / 297` Python + `7 / 7` Rust passed (`0` skips, `0` mock doubles) | VERIFIED |
 
 ## Interface Contracts
 ### `quakesnail.core` ↔ `rust/quakesnail_rs` (C-ABI FFI)
@@ -120,7 +119,7 @@ QuakeSnail is a next-generation real-time earthquake monitoring, phase-associati
 
 ## Code Layout
 ```
-c:/Users/x/Documents/antigravity/quakesnail/
+quakesnail/
 ├── formalization/
 │   ├── OcclusionTriad.lean        # Machine-checked Lean 4 theorems (1-4)
 │   └── lakefile.lean              # Lake configuration for Mathlib 4
