@@ -211,10 +211,10 @@ double[] latLon = GeoUtils.moveOnGlobe(_lat, _lon, dist, ang);
 The inversion executes four sequential coarse-to-fine phases (lines 258–299):
 | Phase | Search Radius | Points ($N \times \text{mult}$) | Depth Steps | Heuristic Goal |
 |---|---|---|---|---|
-| **Phase 1 (FAR)** | $10,000\text{ km}$ ($90^{\circ}$) | $40,000$ | 6 iterations | Locate rough quadrant/region |
-| **Phase 2 (REGIONAL)** | $2,500\text{ km}$ / $1,000\text{ km}$ | $20,000$ / $10,000$ | 7 iterations | Refine epicentral basin |
-| **Phase 3 (EXACT)** | $100\text{ km}$ | $4,000$ | 8 iterations | Focus within $1^{\circ}$ |
-| **Phase 4 (DEPTH)** | $10\text{ km}$ | $4,000$ | 10 iterations | Determine focal depth |
+| Phase 1 (FAR) | $10,000\text{ km}$ ($90^{\circ}$) | $40,000$ | 6 iterations | Locate rough quadrant/region |
+| Phase 2 (REGIONAL) | $2,500\text{ km}$ / $1,000\text{ km}$ | $20,000$ / $10,000$ | 7 iterations | Refine epicentral basin |
+| Phase 3 (EXACT) | $100\text{ km}$ | $4,000$ | 8 iterations | Focus within $1^{\circ}$ |
+| Phase 4 (DEPTH) | $10\text{ km}$ | $4,000$ | 10 iterations | Determine focal depth |
 
 Total search space: $\approx 78,000$ horizontal coordinates $\times 6\text{ to }10$ depth levels $\approx 600,000$ TauP travel-time interpolations per single inversion pass.
 
@@ -261,8 +261,13 @@ public static double calculateHeuristic(PreliminaryHypocenter hypocenter) {
     return Math.pow(hypocenter.correctStations, 2) / Math.pow(hypocenter.err, 2);
 }
 ```
-Where $\text{err} = \sum |t_{\text{pred}} - t_{\text{obs}}|$ and
-$\text{correctStations} = \sum \max(0, 1 - \frac{|t_{\text{pred}} - t_{\text{obs}}|}{\Delta_{\text{thresh}}})$. Squaring both numerator and denominator produces extreme numerical instability when residual error is small.
+Where the two error terms are defined as:
+
+```math
+\text{err} = \sum \lvert t_{\text{pred}} - t_{\text{obs}} \rvert, \quad \text{correctStations} = \sum \max\left(0, 1 - \frac{\lvert t_{\text{pred}} - t_{\text{obs}} \rvert}{\Delta_{\text{thresh}}}\right)
+```
+
+Squaring both numerator and denominator produces extreme numerical instability when residual error is small.
 
 ### 3.5 CUDA Hypocenter Search (`hypocenter_search.cu`)
 Inspection of `hypocenter_search.cu` reveals critical structural defects:
@@ -468,14 +473,14 @@ In `ShakemapService.java`:
 
 | Component | Legacy GlobalQuake Implementation | Architectural Flaw / Anti-Pattern | QuakeSnail Replacement |
 |---|---|---|---|
-| **Phase Picker** | 5 moving averages ($\tau \in [0.5, 200]\text{ s}$), ratio thresholds $6.175$ & $9.7375$. | Single-sample telemetry spikes trigger false events; 1.0–7.5s delayed abort; station reset after 5 min shaking; out-of-order packets force resets. | Multi-band filter + Beltrami-Morse 3-point impulse gate (`Delta_- v * Delta_+ v > 0`) + 1-sample causal deferral (`pending_impulse`) + $\mathcal H _{\text{clock}} \oplus \mathcal H _{\text{nope}}$ stationary microseism split. |
-| **Phase Association** | Apparent velocity $v = 5.0\text{ km/s} \pm 2.5\text{ s}$; events stolen across clusters by expected intensity; S-waves discarded. | Thrashing pick assignments; secondary quakes suppressed as false S-waves; no joint P/S inversion. | Deterministic $\mathfrak{so}(C)$ skew-symmetric triad tie-breaking; joint P and S residual association; ring-buffer wavefront tracking without cluster stealing. |
-| **Hypocenter Inversion** | 4-phase Fibonacci disk scan ($\sim 78,000$ points) + trinary depth search + 10 km depth clamp. | $O(N)$ brute-force search; artificial 10 km depth pileup; ad-hoc objective $(N_{\text{corr}})^2 / (\text{err})^2$. | Fast Fibonacci seed ($\sim 500$ points) + Damped Huber-IRLS / Ridge non-linear residual refinement with analytical Jacobian $\mathbf{J} = [\nabla T, 1]^T$. |
-| **Confidence Bounds** | 256-ray radial marching across 4 concentric polygons with continuous depth sweeps. | Extreme CPU lockups, UI freezing, high thread contention. | Analytical 3D covariance matrix $\mathbf{C} = \hat{\sigma}^2 (\mathbf{J}^T \mathbf{W} \mathbf{J} + \lambda \mathbf{I})^{-1}$ yielding true confidence ellipsoids. |
-| **CUDA Search** | Host-to-device malloc/free on every call; single-station origin shortcut; 256-entry travel table; `atan2f` haversine. | Massive driver overhead; single noisy station corrupts origin time; coarse distance table ($0.7^{\circ}$ res); CUDA OOM crashes JNI. | `#![no_std]` Rust SIMD CPU kernel with static arena ($< 2.0\text{ MB}$ SRAM); vectorized AVX2/NEON distance computation without dynamic allocation. |
-| **Population Impact** | `countFelt` & `countStrong` via $\frac{2}{\pi}\arctan(0.2 \times \text{PGA})$ multiplied by municipal census population. | Completely unphysical, uncalibrated, point-source smearing, population double counting. | **Complete eradication** of `countFelt`, `countStrong`, and `atan` multipliers; replace with MMI/JMA Shindo intensity badges, PGA/PGV, and live P/S countdowns. |
-| **Municipality Lookup** | Linear scan over 43,000 CSV rows on every hypocenter tick. | 20–50 ms CPU latency per update; zero spatial indexing. | Multi-tier spatial H3 / KD-tree index; $R_{\max}(M, z)$ bounding radius query completing in $< 1.0\text{ ms}$. |
-| **Region Names** | $> 65\text{ MB}$ raw GeoJSON in Java heap; full vertex distance scan to shorelines. | High GC pauses, slow ocean classification. | Compact binary polygon hierarchy with spatial grid bounding boxes and fast ray-crossing test. |
+| Phase Picker | 5 moving averages ($\tau \in [0.5, 200]\text{ s}$), ratio thresholds $6.175$ & $9.7375$. | Single-sample telemetry spikes trigger false events; 1.0–7.5s delayed abort; station reset after 5 min shaking; out-of-order packets force resets. | Multi-band filter + Beltrami-Morse 3-point impulse gate (`Delta_- v * Delta_+ v > 0`) + 1-sample causal deferral (`pending_impulse`) + $\mathcal H _{\text{clock}} \oplus \mathcal H _{\text{nope}}$ stationary microseism split. |
+| Phase Association | Apparent velocity $v = 5.0\text{ km/s} \pm 2.5\text{ s}$; events stolen across clusters by expected intensity; S-waves discarded. | Thrashing pick assignments; secondary quakes suppressed as false S-waves; no joint P/S inversion. | Deterministic $\mathfrak{so}(C)$ skew-symmetric triad tie-breaking; joint P and S residual association; ring-buffer wavefront tracking without cluster stealing. |
+| Hypocenter Inversion | 4-phase Fibonacci disk scan ($\sim 78,000$ points) + trinary depth search + 10 km depth clamp. | $O(N)$ brute-force search; artificial 10 km depth pileup; ad-hoc objective $(N_{\text{corr}})^2 / (\text{err})^2$. | Fast Fibonacci seed ($\sim 500$ points) + Damped Huber-IRLS / Ridge non-linear residual refinement with analytical Jacobian $\mathbf{J} = [\nabla T, 1]^T$. |
+| Confidence Bounds | 256-ray radial marching across 4 concentric polygons with continuous depth sweeps. | Extreme CPU lockups, UI freezing, high thread contention. | Analytical 3D covariance matrix $\mathbf{C} = \hat{\sigma}^2 (\mathbf{J}^T \mathbf{W} \mathbf{J} + \lambda \mathbf{I})^{-1}$ yielding true confidence ellipsoids. |
+| CUDA Search | Host-to-device malloc/free on every call; single-station origin shortcut; 256-entry travel table; `atan2f` haversine. | Massive driver overhead; single noisy station corrupts origin time; coarse distance table ($0.7^{\circ}$ res); CUDA OOM crashes JNI. | `#![no_std]` Rust SIMD CPU kernel with static arena ($< 2.0\text{ MB}$ SRAM); vectorized AVX2/NEON distance computation without dynamic allocation. |
+| Population Impact | `countFelt` & `countStrong` via $\frac{2}{\pi}\arctan(0.2 \times \text{PGA})$ multiplied by municipal census population. | Completely unphysical, uncalibrated, point-source smearing, population double counting. | Complete eradication of `countFelt`, `countStrong`, and `atan` multipliers; replace with MMI/JMA Shindo intensity badges, PGA/PGV, and live P/S countdowns. |
+| Municipality Lookup | Linear scan over 43,000 CSV rows on every hypocenter tick. | 20–50 ms CPU latency per update; zero spatial indexing. | Multi-tier spatial H3 / KD-tree index; $R_{\max}(M, z)$ bounding radius query completing in $< 1.0\text{ ms}$. |
+| Region Names | $> 65\text{ MB}$ raw GeoJSON in Java heap; full vertex distance scan to shorelines. | High GC pauses, slow ocean classification. | Compact binary polygon hierarchy with spatial grid bounding boxes and fast ray-crossing test. |
 
 ---
 

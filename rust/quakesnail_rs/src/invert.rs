@@ -158,14 +158,18 @@ pub fn trace_pseudo_bending_prem_slab(
     out_travel_time: &mut f32,
 ) {
     let n = num_nodes.clamp(8, RAY_DISCRETIZATION);
+    if out_nodes_xyz.len() < n * 3 {
+        *out_travel_time = 0.0;
+        return;
+    }
     let (x0, y0, z0) = lat_lon_depth_to_cartesian(src_lat, src_lon, src_depth);
     let (x1, y1, z1) = lat_lon_depth_to_cartesian(rcv_lat, rcv_lon, rcv_depth);
 
     // 1. Initialize ray path in 3D Cartesian coordinates
     if phase == crate::PHASE_PKP || phase == crate::PHASE_PKIKP {
         let r_cmb = 3480.0f32;
-        let r_src = fast_sqrt(x0 * x0 + y0 * y0 + z0 * z0);
-        let r_rcv = fast_sqrt(x1 * x1 + y1 * y1 + z1 * z1);
+        let r_src = fast_sqrt(x0 * x0 + y0 * y0 + z0 * z0).max(1e-6);
+        let r_rcv = fast_sqrt(x1 * x1 + y1 * y1 + z1 * z1).max(1e-6);
         let dot_val = ((x0 * x1 + y0 * y1 + z0 * z1) / (r_src * r_rcv)).clamp(-1.0, 1.0);
         let delta_rad = fast_acos(dot_val);
         let delta_deg = delta_rad * RAD_TO_DEG;
@@ -450,7 +454,7 @@ pub fn invert_cluster_hypocenter(
     let mut n_cpicks = 0usize;
 
     for (i, pick) in picks.iter().enumerate().take(num_picks.min(MAX_PICKS)) {
-        if pick.active != 0 {
+        if pick.active != 0 && pick.station_idx >= 0 {
             let s_idx = pick.station_idx as usize;
             if s_idx < MAX_STATIONS && stations[s_idx].active != 0 {
                 cluster_picks[n_cpicks] = i;
@@ -492,7 +496,7 @@ pub fn invert_cluster_hypocenter(
     let aperture_scale_deg = (max_st_dist_deg * 1.2).clamp(0.2, 2.5);
 
     let k_seeds = 32usize;
-    let golden_ratio = 1.618_034_f32;
+    let golden_ratio = 0.5f32 * (1.0f32 + fast_sqrt(5.0f32));
     let test_depths = [0.5f32, 2.0, 5.0, 10.0, 15.0, 25.0, 40.0, 70.0, 150.0, 300.0, 500.0];
 
     let mut best_lat = cent_lat;
@@ -623,7 +627,11 @@ pub fn invert_cluster_hypocenter(
         }
 
         // Add Ridge regularization D = diag(lambda, lambda, 1.5*lambda, 0.1*lambda)
-        let lam = lambda_ridge.max(0.01);
+        let lam = if lambda_ridge.is_finite() {
+            lambda_ridge.max(0.01)
+        } else {
+            0.1
+        };
         gtg[0]  += lam;
         gtg[5]  += lam;
         gtg[10] += 1.5 * lam; // Balanced damping on depth permits convergence without depth-origin trade-off collapse

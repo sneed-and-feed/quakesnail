@@ -8,6 +8,7 @@ the Rust SIMD implementation within <= 1.0e-6 in IEEE-754 float32.
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 from ctypes import (
     POINTER,
     Structure,
@@ -18,9 +19,12 @@ from ctypes import (
     c_uint8,
     byref,
 )
+import glob
+import math
 import os
 import platform
 import sys
+import threading
 from typing import Optional, Tuple, List
 import numpy as np
 
@@ -133,6 +137,9 @@ class HypocenterResult(Structure):
     ]
 
 
+_ARENA_TAIL_PAD_BYTES = 24 if ctypes.sizeof(c_size_t) == 8 else 16
+
+
 class QuakeSnailArena(Structure):
     _fields_ = [
         ("stations", StationSlot * MAX_STATIONS),
@@ -152,107 +159,204 @@ class QuakeSnailArena(Structure):
         ("triad_tensor", c_float * (CASCADE_DIM * CASCADE_DIM * CASCADE_DIM)),
         ("rotor_so6", c_float * 36),
         ("scratch_buffer", c_uint8 * 65536),
+        ("_tail_pad", c_uint8 * _ARENA_TAIL_PAD_BYTES),
     ]
+
+
+def allocate_aligned_arena() -> Tuple[QuakeSnailArena, ctypes.Array]:
+    """Allocate a 64-byte aligned ``QuakeSnailArena`` backed by a ctypes byte buffer.
+
+    Callers must retain the returned backing buffer for the lifetime of the arena view.
+    """
+    arena_size = ctypes.sizeof(QuakeSnailArena)
+    raw = (c_uint8 * (arena_size + 64))()
+    base_addr = ctypes.addressof(raw)
+    offset = (64 - (base_addr % 64)) % 64
+    arena = QuakeSnailArena.from_buffer(raw, offset)
+    return arena, raw
 
 
 # --- Native Library Loader ---
 
+_LIB_LOCK = threading.Lock()
 _NATIVE_LIB: Optional[ctypes.CDLL] = None
+_NATIVE_LIB_PATH: Optional[str] = None
+
+
+def _platform_lib_name() -> str:
+    sys_name = platform.system()
+    if sys_name == "Windows":
+        return "quakesnail_rs.dll"
+    if sys_name == "Darwin":
+        return "libquakesnail_rs.dylib"
+    return "libquakesnail_rs.so"
+
+
+def _collect_target_candidates(target_dir: str, lib_name: str) -> List[str]:
+    if not os.path.isdir(target_dir):
+        return []
+    hits: List[Tuple[float, int, str]] = []
+    patterns = [
+        (1, os.path.join(target_dir, "release", lib_name)),
+        (1, os.path.join(target_dir, "*", "release", lib_name)),
+        (0, os.path.join(target_dir, "debug", lib_name)),
+        (0, os.path.join(target_dir, "*", "debug", lib_name)),
+    ]
+    seen = set()
+    for is_rel, pat in patterns:
+        matches = glob.glob(pat) if "*" in pat else ([pat] if os.path.isfile(pat) else [])
+        for m in matches:
+            ap = os.path.abspath(m)
+            if os.path.isfile(ap) and ap not in seen:
+                seen.add(ap)
+                try:
+                    mt = os.path.getmtime(ap)
+                except OSError:
+                    mt = 0.0
+                hits.append((mt, is_rel, ap))
+    hits.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [h[2] for h in hits]
+
+
+def _configure_signatures(lib: ctypes.CDLL) -> None:
+    lib.quakesnail_arena_new.restype = POINTER(QuakeSnailArena)
+    lib.quakesnail_arena_new.argtypes = []
+    lib.quakesnail_arena_free.argtypes = [POINTER(QuakeSnailArena)]
+    lib.quakesnail_arena_free.restype = None
+    lib.quakesnail_arena_reset.argtypes = [POINTER(QuakeSnailArena)]
+    lib.quakesnail_arena_reset.restype = None
+    lib.quakesnail_get_arena_size_bytes.restype = c_size_t
+    lib.quakesnail_get_arena_size_bytes.argtypes = []
+    lib.quakesnail_register_station.argtypes = [
+        POINTER(QuakeSnailArena),
+        c_int32,
+        c_float,
+        c_float,
+        c_float,
+    ]
+    lib.quakesnail_register_station.restype = c_int32
+    lib.quakesnail_push_sample.argtypes = [
+        POINTER(QuakeSnailArena),
+        c_int32,
+        c_float,
+        c_float,
+        POINTER(PickSlot),
+    ]
+    lib.quakesnail_push_sample.restype = c_int32
+    lib.quakesnail_process_station_waveform.argtypes = [
+        POINTER(QuakeSnailArena),
+        c_size_t,
+        c_size_t,
+        POINTER(c_float),
+        c_size_t,
+    ]
+    lib.quakesnail_process_station_waveform.restype = c_int32
+    lib.quakesnail_associate_phases.argtypes = [POINTER(QuakeSnailArena), c_size_t]
+    lib.quakesnail_associate_phases.restype = c_int32
+    lib.quakesnail_associate_wavefronts.argtypes = [
+        POINTER(QuakeSnailArena),
+        POINTER(c_float),
+        POINTER(ClusterSlot),
+    ]
+    lib.quakesnail_associate_wavefronts.restype = c_int32
+    lib.quakesnail_invert_hypocenter.argtypes = [
+        POINTER(QuakeSnailArena),
+        c_size_t,
+        POINTER(HypocenterResult),
+    ]
+    lib.quakesnail_invert_hypocenter.restype = c_int32
+    lib.quakesnail_invert_hypocenter_huber.argtypes = [
+        POINTER(QuakeSnailArena),
+        c_int32,
+        c_float,
+        c_int32,
+        POINTER(c_float),
+        POINTER(c_float),
+    ]
+    lib.quakesnail_invert_hypocenter_huber.restype = c_int32
+    lib.quakesnail_raytrace_prem_slab.argtypes = [
+        POINTER(c_float),
+        POINTER(c_float),
+        c_int32,
+        c_float,
+        c_float,
+        POINTER(c_float),
+        c_int32,
+        POINTER(c_float),
+    ]
+    lib.quakesnail_raytrace_prem_slab.restype = c_int32
 
 
 def _find_and_load_native_library() -> Optional[ctypes.CDLL]:
+    global _NATIVE_LIB_PATH
     pkg_dir = os.path.dirname(os.path.abspath(__file__))
     base_dir = os.path.dirname(pkg_dir)
-    candidates = [
-        os.path.join(pkg_dir, "quakesnail_rs.dll"),
-        os.path.join(pkg_dir, "libquakesnail_rs.so"),
-        os.path.join(pkg_dir, "libquakesnail_rs.dylib"),
-        os.path.join(base_dir, "rust", "quakesnail_rs", "target", "release", "quakesnail_rs.dll"),
-        os.path.join(base_dir, "rust", "quakesnail_rs", "target", "debug", "quakesnail_rs.dll"),
-        os.path.join(base_dir, "rust", "quakesnail_rs", "target", "release", "libquakesnail_rs.so"),
-        os.path.join(base_dir, "rust", "quakesnail_rs", "target", "debug", "libquakesnail_rs.so"),
-        os.path.join(base_dir, "rust", "quakesnail_rs", "target", "release", "libquakesnail_rs.dylib"),
-        os.path.join(base_dir, "rust", "quakesnail_rs", "target", "debug", "libquakesnail_rs.dylib"),
-    ]
+    lib_name = _platform_lib_name()
+
+    candidates: List[str] = []
+    env_override = os.environ.get("QUAKESNAIL_LIB")
+    if env_override and os.path.isfile(env_override):
+        candidates.append(os.path.abspath(env_override))
+
+    cargo_target = os.environ.get("CARGO_TARGET_DIR")
+    if cargo_target:
+        candidates.extend(_collect_target_candidates(os.path.abspath(cargo_target), lib_name))
+
+    for tdir in (
+        os.path.join(base_dir, "rust", "quakesnail_rs", "target"),
+        os.path.join(base_dir, "target"),
+    ):
+        candidates.extend(_collect_target_candidates(tdir, lib_name))
+
+    bundled = os.path.join(pkg_dir, lib_name)
+    if os.path.isfile(bundled):
+        candidates.append(bundled)
+
+    sys_found = ctypes.util.find_library("quakesnail_rs")
+    if sys_found:
+        candidates.append(sys_found)
+
     for path in candidates:
         if os.path.exists(path):
             try:
                 lib = ctypes.CDLL(path)
-                # Configure signatures
-                lib.quakesnail_arena_new.restype = POINTER(QuakeSnailArena)
-                lib.quakesnail_arena_free.argtypes = [POINTER(QuakeSnailArena)]
-                lib.quakesnail_arena_reset.argtypes = [POINTER(QuakeSnailArena)]
-                lib.quakesnail_get_arena_size_bytes.restype = c_size_t
-                lib.quakesnail_register_station.argtypes = [
-                    POINTER(QuakeSnailArena),
-                    c_int32,
-                    c_float,
-                    c_float,
-                    c_float,
-                ]
-                lib.quakesnail_register_station.restype = c_int32
-                lib.quakesnail_push_sample.argtypes = [
-                    POINTER(QuakeSnailArena),
-                    c_int32,
-                    c_float,
-                    c_float,
-                    POINTER(PickSlot),
-                ]
-                lib.quakesnail_push_sample.restype = c_int32
-                lib.quakesnail_process_station_waveform.argtypes = [
-                    POINTER(QuakeSnailArena),
-                    c_size_t,
-                    c_size_t,
-                    POINTER(c_float),
-                    c_size_t,
-                ]
-                lib.quakesnail_process_station_waveform.restype = c_int32
-                lib.quakesnail_associate_phases.argtypes = [POINTER(QuakeSnailArena), c_size_t]
-                lib.quakesnail_associate_phases.restype = c_int32
-                lib.quakesnail_associate_wavefronts.argtypes = [
-                    POINTER(QuakeSnailArena),
-                    POINTER(c_float),
-                    POINTER(ClusterSlot),
-                ]
-                lib.quakesnail_associate_wavefronts.restype = c_int32
-                lib.quakesnail_invert_hypocenter.argtypes = [
-                    POINTER(QuakeSnailArena),
-                    c_size_t,
-                    POINTER(HypocenterResult),
-                ]
-                lib.quakesnail_invert_hypocenter.restype = c_int32
-                lib.quakesnail_invert_hypocenter_huber.argtypes = [
-                    POINTER(QuakeSnailArena),
-                    c_int32,
-                    c_float,
-                    c_int32,
-                    POINTER(c_float),
-                    POINTER(c_float),
-                ]
-                lib.quakesnail_invert_hypocenter_huber.restype = c_int32
-                lib.quakesnail_raytrace_prem_slab.argtypes = [
-                    POINTER(c_float),
-                    POINTER(c_float),
-                    c_int32,
-                    c_float,
-                    c_float,
-                    POINTER(c_float),
-                    c_int32,
-                    POINTER(c_float),
-                ]
-                lib.quakesnail_raytrace_prem_slab.restype = c_int32
+                _configure_signatures(lib)
+                _NATIVE_LIB_PATH = path
                 return lib
             except Exception:
                 continue
     return None
 
 
-_NATIVE_LIB = _find_and_load_native_library()
+def _ensure_native_loaded() -> Optional[ctypes.CDLL]:
+    global _NATIVE_LIB
+    if _NATIVE_LIB is not None:
+        return _NATIVE_LIB
+    with _LIB_LOCK:
+        if _NATIVE_LIB is None:
+            _NATIVE_LIB = _find_and_load_native_library()
+        return _NATIVE_LIB
+
+
+_NATIVE_LIB = _ensure_native_loaded()
 
 
 def is_native_available() -> bool:
     """Return True if compiled Rust SIMD cdylib is loaded, False otherwise."""
-    return _NATIVE_LIB is not None
+    return _ensure_native_loaded() is not None
+
+
+def get_loaded_library_path() -> Optional[str]:
+    """Return the filesystem path of the loaded native shared library, if loaded."""
+    _ensure_native_loaded()
+    return _NATIVE_LIB_PATH
+
+
+def _require_finite_float(val: float, name: str) -> float:
+    fval = float(val)
+    if not math.isfinite(fval):
+        raise ValueError(f"{name} must be finite (got {val!r})")
+    return fval
 
 
 # --- Pure-Python Vectorized Mathematical Fallback ---
@@ -335,8 +439,14 @@ def py_prem_vp_kms(r_km: float) -> float:
 
 def py_so6_kelvin_mandel_rotor(r_so3: np.ndarray) -> np.ndarray:
     """Lifts 3x3 SO(3) rotation into 6x6 SO(6) Kelvin-Mandel orthogonal rotor."""
-    dtype = np.float64 if np.asarray(r_so3).dtype == np.float64 else np.float32
-    r = np.asarray(r_so3, dtype=dtype).reshape((3, 3))
+    raw = np.asarray(r_so3)
+    dtype = np.float64 if raw.dtype == np.float64 else np.float32
+    r = np.asarray(raw, dtype=dtype)
+    if r.shape != (3, 3) and r.size != 9:
+        raise ValueError(f"r_so3 must have shape (3, 3) or 9 elements (got {r.shape})")
+    r = r.reshape((3, 3))
+    if not np.all(np.isfinite(r)):
+        raise ValueError("r_so3 contains non-finite values (NaN or Inf)")
     sq2 = dtype(np.sqrt(2.0))
     m = np.zeros((6, 6), dtype=dtype)
 
@@ -367,9 +477,16 @@ def py_evaluate_so_c_triad(w_tensor: np.ndarray, u: np.ndarray, v: np.ndarray) -
 
     Accumulates inner products in float64 before casting to preserve exact 0.000e+00 radial drift.
     """
-    w = np.asarray(w_tensor, dtype=np.float64).reshape((CASCADE_DIM, CASCADE_DIM, CASCADE_DIM))
-    u = np.asarray(u, dtype=np.float64)
-    v = np.asarray(v, dtype=np.float64)
+    w_raw = np.asarray(w_tensor, dtype=np.float64)
+    if w_raw.size != CASCADE_DIM**3:
+        raise ValueError(f"w_tensor must have {CASCADE_DIM**3} elements (got shape {w_raw.shape})")
+    w = w_raw.reshape((CASCADE_DIM, CASCADE_DIM, CASCADE_DIM))
+    u = np.asarray(u, dtype=np.float64).reshape(-1)
+    v = np.asarray(v, dtype=np.float64).reshape(-1)
+    if u.shape != (CASCADE_DIM,) or v.shape != (CASCADE_DIM,):
+        raise ValueError(f"u and v must have length {CASCADE_DIM} (got {u.shape}, {v.shape})")
+    if not (np.all(np.isfinite(w)) and np.all(np.isfinite(u)) and np.all(np.isfinite(v))):
+        raise ValueError("py_evaluate_so_c_triad inputs must be finite")
     bw = np.zeros(CASCADE_DIM, dtype=np.float64)
 
     for k in range(CASCADE_DIM):
@@ -392,14 +509,22 @@ class QuakeSnailCoreEngine:
     """Unified engine manager wrapping QuakeSnailArena either via native Ctypes or Python fallback."""
 
     def __init__(self, force_python: bool = False):
-        self.use_native = is_native_available() and not force_python
+        require_native = os.environ.get("TRIAD_REQUIRE_NATIVE", "0") == "1"
+        native_ok = is_native_available()
+        if require_native and not force_python and not native_ok:
+            raise RuntimeError(
+                "TRIAD_REQUIRE_NATIVE=1 is set, but compiled quakesnail_rs shared library could not be loaded. "
+                "Run `cargo build --release --manifest-path rust/quakesnail_rs/Cargo.toml`."
+            )
+        self.use_native = native_ok and not force_python
         self._arena_ptr: Optional[ctypes.POINTER(QuakeSnailArena)] = None
         self._py_arena: Optional[QuakeSnailArena] = None
+        self._py_arena_backing: Optional[ctypes.Array] = None
 
         if self.use_native:
             self._arena_ptr = _NATIVE_LIB.quakesnail_arena_new()
         else:
-            self._py_arena = QuakeSnailArena()
+            self._py_arena, self._py_arena_backing = allocate_aligned_arena()
 
     def __del__(self):
         if self.use_native and self._arena_ptr and _NATIVE_LIB:
@@ -416,22 +541,25 @@ class QuakeSnailCoreEngine:
             ctypes.memset(byref(self._py_arena), 0, ctypes.sizeof(QuakeSnailArena))
 
     def register_station(self, station_id: int, lat_deg: float, lon_deg: float, alt_m: float) -> int:
+        lat_f = _require_finite_float(lat_deg, "lat_deg")
+        lon_f = _require_finite_float(lon_deg, "lon_deg")
+        alt_f = _require_finite_float(alt_m, "alt_m")
         if self.use_native and self._arena_ptr:
             return _NATIVE_LIB.quakesnail_register_station(
                 self._arena_ptr,
                 c_int32(station_id),
-                c_float(lat_deg),
-                c_float(lon_deg),
-                c_float(alt_m),
+                c_float(lat_f),
+                c_float(lon_f),
+                c_float(alt_f),
             )
         elif self._py_arena:
             idx = int(self._py_arena.num_stations)
             if idx >= MAX_STATIONS:
                 return -2
             self._py_arena.stations[idx].station_id = station_id
-            self._py_arena.stations[idx].lat_deg = lat_deg
-            self._py_arena.stations[idx].lon_deg = lon_deg
-            self._py_arena.stations[idx].alt_m = alt_m
+            self._py_arena.stations[idx].lat_deg = lat_f
+            self._py_arena.stations[idx].lon_deg = lon_f
+            self._py_arena.stations[idx].alt_m = alt_f
             self._py_arena.stations[idx].active = 1
             for b in range(NUM_BANDS):
                 self._py_arena.channel_states[idx][b].sample_rate_hz = 50.0
@@ -632,9 +760,15 @@ class QuakeSnailCoreEngine:
         slab_azimuth_deg: float = 90.0,
         num_nodes: int = 16,
     ) -> Tuple[float, np.ndarray]:
-        c_src = (c_float * 3)(*src_xyz)
-        c_rcv = (c_float * 3)(*rcv_xyz)
-        n = max(8, min(RAY_DISCRETIZATION, num_nodes))
+        if len(src_xyz) != 3 or len(rcv_xyz) != 3:
+            raise ValueError("src_xyz and rcv_xyz must each have length 3")
+        src_f = tuple(_require_finite_float(v, "src_xyz") for v in src_xyz)
+        rcv_f = tuple(_require_finite_float(v, "rcv_xyz") for v in rcv_xyz)
+        dip_f = _require_finite_float(slab_dip_deg, "slab_dip_deg")
+        az_f = _require_finite_float(slab_azimuth_deg, "slab_azimuth_deg")
+        c_src = (c_float * 3)(*src_f)
+        c_rcv = (c_float * 3)(*rcv_f)
+        n = max(8, min(RAY_DISCRETIZATION, int(num_nodes)))
         c_out_xyz = (c_float * (n * 3))()
         c_tt = c_float(0.0)
 
@@ -643,8 +777,8 @@ class QuakeSnailCoreEngine:
                 c_src,
                 c_rcv,
                 c_int32(phase),
-                c_float(slab_dip_deg),
-                c_float(slab_azimuth_deg),
+                c_float(dip_f),
+                c_float(az_f),
                 c_out_xyz,
                 c_int32(n),
                 byref(c_tt),
@@ -652,6 +786,7 @@ class QuakeSnailCoreEngine:
             if ret == 0:
                 nodes = np.ctypeslib.as_array(c_out_xyz).reshape((n, 3))
                 return float(c_tt.value), nodes.copy()
+            raise RuntimeError(f"quakesnail_raytrace_prem_slab failed with code {ret}")
 
         # Fallback pseudo-bending
         p0 = np.array(src_xyz, dtype=np.float32)

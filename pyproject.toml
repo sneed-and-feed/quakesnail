@@ -1,15 +1,43 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "quakesnail"
-version = "0.1.0"
-description = "QuakeSnail: Next-generation real-time earthquake monitoring, phase-association, 3D travel-time hypocenter inversion, and EEW tactical studio"
-authors = [{ name = "Noah Cohen" }]
+version = "0.1.1"
+description = "QuakeSnail: Real-time 3D earthquake monitoring, phase-triad association, 3D travel-time hypocenter inversion, and EEW tactical studio"
+authors = [
+    { name = "Noah Cohen" },
+]
 readme = "README.md"
+license = "CC0-1.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
-license = { text = "CC0-1.0" }
+keywords = [
+    "seismology",
+    "earthquake-early-warning",
+    "phase-association",
+    "raytracing",
+    "no-std",
+    "simd",
+    "ffi",
+    "lean4",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: C",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Typing :: Typed",
+]
 dependencies = [
     "numpy>=1.24.0",
     "scipy>=1.10.0",
@@ -27,17 +55,18 @@ quakesnail = "quakesnail.__main__:main"
 [project.urls]
 Homepage = "https://github.com/sneed-and-feed/quakesnail"
 Repository = "https://github.com/sneed-and-feed/quakesnail"
+Documentation = "https://github.com/sneed-and-feed/quakesnail"
+Issues = "https://github.com/sneed-and-feed/quakesnail/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["quakesnail*"]
 
 [tool.setuptools.package-data]
-quakesnail = ["*.dll", "*.so", "*.dylib"]
+quakesnail = ["py.typed", "*.dll", "*.so", "*.dylib"]
 "quakesnail.studio" = ["*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 pythonpath = ["."]
-

@@ -1,8 +1,8 @@
 {
   "package": "quakesnail",
   "version": "0.1.0",
-  "timestamp_utc": "2026-10-25T20:20:55Z",
-  "elapsed_seconds": 6.563940400024876,
+  "timestamp_utc": "2026-12-01T06:14:38Z",
+  "elapsed_seconds": 11.184582100016996,
   "mode_a": {
     "mode_a_passed": true,
     "crustal_3d_rmse_km": 0.0013243161661454725,
@@ -328,9 +328,9 @@
     }
   },
   "spatial_indexing_benchmark": {
-    "quakesnail_kdtree_ms": 0.5972998915240169,
-    "legacy_gq_linear_43k_scan_ms": 663.7359000742435,
-    "speedup_factor": 1111.227223532076,
+    "quakesnail_kdtree_ms": 1.2684001121670008,
+    "legacy_gq_linear_43k_scan_ms": 1250.5354001186788,
+    "speedup_factor": 985.9155546605866,
     "zero_people_felt_in_quakesnail": true
   },
   "artifacts_generated": {

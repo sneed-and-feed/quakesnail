@@ -1,9 +1,18 @@
+# Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
 *$py.class
+
+# C / Rust dynamic & link artifacts
 *.so
+*.pyd
 *.dll
 *.dylib
+*.pdb
+*.exp
+*.dll.lib
+
+# Distribution / packaging
 .Python
 build/
 develop-eggs/
@@ -15,15 +24,42 @@ lib/
 lib64/
 parts/
 sdist/
+var/
 wheels/
+share/python-wheels/
 *.egg-info/
 .installed.cfg
 *.egg
+MANIFEST
+
+# Pytest, linters & type checkers
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Environments
+.env
 .venv/
+env/
 venv/
 ENV/
-.DS_Store
+env.bak/
+venv.bak/
+
+# Rust build artifacts
 target/
+
+# Lean build artifacts
 .lake/
+*.olean
+*.ilean
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+
+# Agent metadata
 .agents/
+ORIGINAL_REQUEST.md

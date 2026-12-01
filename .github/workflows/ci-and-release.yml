@@ -9,15 +9,119 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   PYTHONUTF8: '1'
   PYTHONIOENCODING: 'utf-8'
 
 jobs:
+  gfm-math-audit:
+    name: GFM KaTeX Math Compliance (22 Invariant Rules)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Run 22-Rule GFM & KaTeX Math Audit
+        run: |
+          python scripts/audit_gfm_math.py README.md docs/ARCHITECTURE.md docs/GLOBALQUAKE_LEGACY_AUDIT.md docs/LITERATURE_AND_FORMALIZATION.md docs/VERIFICATION_AND_AUDIT.md
+
+  lean-formal-verification:
+    name: Lean 4 Formal Verification (0 sorry, 0 warnings)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Verify OcclusionTriad.lean with lean-action
+        uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: formalization
+
+  rust-simd-and-c-abi:
+    name: Rust #![no_std] Quad-SIMD & C99/C11/C++17 Header
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,aarch64-apple-darwin,wasm32-unknown-unknown
+          components: clippy
+
+      - name: Cache Cargo Artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust/quakesnail_rs -> target"
+
+      - name: Run Clippy Across Quad-SIMD & #![no_std] Targets
+        run: |
+          cargo clippy --manifest-path rust/quakesnail_rs/Cargo.toml --release --all-targets -- -D warnings
+          cargo clippy --manifest-path rust/quakesnail_rs/Cargo.toml --no-default-features --release --lib -- -D warnings
+          RUSTFLAGS="-C target-feature=+avx2,+fma" cargo clippy --manifest-path rust/quakesnail_rs/Cargo.toml --release --lib -- -D warnings
+          cargo clippy --manifest-path rust/quakesnail_rs/Cargo.toml --target aarch64-unknown-linux-gnu --release --lib -- -D warnings
+          cargo clippy --manifest-path rust/quakesnail_rs/Cargo.toml --target aarch64-apple-darwin --release --lib -- -D warnings
+          cargo clippy --manifest-path rust/quakesnail_rs/Cargo.toml --target wasm32-unknown-unknown --release --lib -- -D warnings
+          RUSTFLAGS="-C target-feature=+simd128" cargo clippy --manifest-path rust/quakesnail_rs/Cargo.toml --target wasm32-unknown-unknown --release --lib -- -D warnings
+
+      - name: Run Cargo Tests (Release Mode)
+        run: |
+          cargo test --manifest-path rust/quakesnail_rs/Cargo.toml --release --verbose
+
+      - name: Build WASM32 Target (Scalar & SIMD128)
+        run: |
+          cargo build --manifest-path rust/quakesnail_rs/Cargo.toml --target wasm32-unknown-unknown --release
+          RUSTFLAGS="-C target-feature=+simd128" cargo build --manifest-path rust/quakesnail_rs/Cargo.toml --target wasm32-unknown-unknown --release
+
+      - name: Verify C99, C11, and C++17 Header Compilation
+        run: |
+          gcc -std=c99 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c rust/quakesnail_rs/include/quakesnail.h
+          gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c rust/quakesnail_rs/include/quakesnail.h
+          g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c++ rust/quakesnail_rs/include/quakesnail.h
+
+  bcm2712-cache-verification:
+    name: Broadcom BCM2712 Cache Simulation & Symbol Audit
+    runs-on: ubuntu-latest
+    needs: [rust-simd-and-c-abi]
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo Artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust/quakesnail_rs -> target"
+
+      - name: Build Shared Library
+        run: |
+          cargo build --manifest-path rust/quakesnail_rs/Cargo.toml --release
+
+      - name: Run BCM2712 Cache Simulation & Static Symbol Audit
+        run: |
+          python scripts/verify_bcm2712_arena.py --no-write
+
   build-and-test:
-    name: Build, Rust SIMD, Pytest & Math Audit (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    name: Python FFI Matrix, Studio & Pytest (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -27,10 +131,10 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
           cache: 'pip'
@@ -39,46 +143,45 @@ jobs:
       - name: Set up Rust Stable Toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo Registry and Build Artifacts
-        uses: actions/cache@v4
+      - name: Cache Cargo Artifacts
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            rust/quakesnail_rs/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/quakesnail_rs/Cargo.toml', 'rust/quakesnail_rs/src/**') }}
+          workspaces: "rust/quakesnail_rs -> target"
 
-      - name: Test & Build `#![no_std]` Rust SIMD C-ABI Kernel
+      - name: Build `#![no_std]` Rust SIMD C-ABI Kernel
         run: |
-          cargo test --manifest-path rust/quakesnail_rs/Cargo.toml --release
           cargo build --manifest-path rust/quakesnail_rs/Cargo.toml --release
 
       - name: Install Python Package & Dev Dependencies
         run: |
-          python -m pip install --upgrade pip
+          python -m pip install --upgrade pip "setuptools>=77.0.3"
           pip install -e ".[dev]"
 
       - name: Verify Native Rust C-ABI Bridge Auto-Detection & Static Arena Bound
+        env:
+          TRIAD_REQUIRE_NATIVE: '1'
         run: |
-          python -c "from quakesnail._quakesnail_native import is_native_available, get_native_lib, QuakeSnailNativeBridge; assert is_native_available(), 'Native Rust C-ABI bridge failed to load!'; b = QuakeSnailNativeBridge(); assert b.use_native; sz = int(get_native_lib().quakesnail_get_arena_size_bytes()); print('Loaded native C-ABI, Arena bytes:', sz); assert 0 < sz <= 2097152"
+          python -c "import ctypes; from quakesnail._quakesnail_native import is_native_available, get_native_lib, QuakeSnailNativeBridge, QuakeSnailArena; assert is_native_available(), 'Native Rust C-ABI bridge failed to load!'; b = QuakeSnailNativeBridge(); assert b.use_native; sz = int(get_native_lib().quakesnail_get_arena_size_bytes()); print('Loaded native C-ABI, Arena bytes:', sz); assert sz == ctypes.sizeof(QuakeSnailArena) and 0 < sz <= 2097152"
 
       - name: Verify Machine-Checked Runtime Invariants (`quakesnail verify-theorems`)
+        env:
+          TRIAD_REQUIRE_NATIVE: '1'
         run: quakesnail verify-theorems
-
-      - name: Run 21-Rule GFM & KaTeX Math Compliance Audit
-        run: python scripts/audit_gfm_math.py README.md
 
       - name: Export & Validate Portable WebGL2 3D Globe & EEW Studio
         run: |
           quakesnail studio --export-html studio/quakesnail_portable_studio.html
           python -c "import pathlib, re, subprocess; p = pathlib.Path('studio/quakesnail_portable_studio.html'); assert p.stat().st_size > 50000; html = p.read_text(encoding='utf-8'); scripts = re.findall(r'<script[^>]*>(.*?)</script>', html, flags=re.S); assert scripts; tmp = pathlib.Path('results/_ci_studio_check.js'); tmp.parent.mkdir(exist_ok=True); tmp.write_text('\n'.join(scripts), encoding='utf-8'); subprocess.run(['node', '--check', str(tmp)], check=True); tmp.unlink()"
 
-      - name: Run Full Pytest Verification & Adversarial Challenge Suite
+      - name: Run Full Pytest Verification & Adversarial Challenge Suite (Strict Native Required)
+        env:
+          TRIAD_REQUIRE_NATIVE: '1'
         run: pytest tests/ -v
 
       - name: Run Mode A & Mode B Blind Referee Benchmarks (`quakesnail evaluate --all`)
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        env:
+          TRIAD_REQUIRE_NATIVE: '1'
         run: quakesnail evaluate --all --output-dir results
 
       - name: Package Cross-Platform Release Bundle (${{ matrix.os }})
@@ -88,7 +191,7 @@ jobs:
 
       - name: Upload Native C-ABI Library, Release Archive, Studio & Benchmark Artifacts
         if: matrix.python-version == '3.12'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: quakesnail-${{ matrix.os }}-artifacts
           path: |
@@ -96,31 +199,35 @@ jobs:
             rust/quakesnail_rs/target/release/libquakesnail_rs.so
             rust/quakesnail_rs/target/release/libquakesnail_rs.dylib
             rust/quakesnail_rs/target/release/quakesnail_rs.dll
+            rust/quakesnail_rs/include/quakesnail.h
             studio/quakesnail_portable_studio.html
             results/quakesnail_evaluation_summary.json
             results/darksnail_atlas_receipts.json
+            results/bcm2712_cache_receipts.json
 
   release:
     name: Publish GitHub Release
-    needs: build-and-test
+    needs: [gfm-math-audit, lean-formal-verification, rust-simd-and-c-abi, bcm2712-cache-verification, build-and-test]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
       - name: Build Python Wheel & Source Distribution
         run: |
-          python -m pip install --upgrade pip build
+          python -m pip install --upgrade pip "setuptools>=77.0.3" build
           python -m build
 
       - name: Download Cross-Platform Native Artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v6
         with:
           path: release-assets
           merge-multiple: true
@@ -132,8 +239,10 @@ jobs:
             dist/*
             release-assets/dist/*
             studio/quakesnail_portable_studio.html
+            rust/quakesnail_rs/include/quakesnail.h
             results/quakesnail_evaluation_summary.json
             results/darksnail_atlas_receipts.json
+            results/bcm2712_cache_receipts.json
             results/audit_waveform_picker.png
             results/audit_hypocenter_residuals.png
             results/audit_benchmark_comparison.png

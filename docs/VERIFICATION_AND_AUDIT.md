@@ -10,12 +10,12 @@
 `QuakeSnail` is validated by an end-to-end verification suite covering mathematical physics invariants, `#![no_std]` static SRAM bounds, streaming heap ceilings, spatial query latency, phase-association integrity, and zero-leakage blind seismological benchmarks:
 
 - **Python Automated Suite (`tests/`)**: `297 / 297` tests passing (`0` failures, `0` skips, `0` mock doubles across 13 test modules).
-- **Rust `#![no_std]` SIMD Suite (`rust/quakesnail_rs`)**: `7 / 7` unit and property tests passing.
+- **Rust `#![no_std]` SIMD Suite (`rust/quakesnail_rs`)**: `10 / 10` unit and property tests passing (`cargo test --release`), plus C99/C11/C++17 header compilation (`rust/quakesnail_rs/include/quakesnail.h`).
 - **Lean 4 Formalization (`formalization/OcclusionTriad.lean`)**: `895` lines, `11 / 11` theorems verified numerically (`<= 3.55e-15` max residual), `0 sorry`, `0` custom axioms.
 
 ### Core Invariants Verified
 1. **Machine-Checked Theorem Residuals**: $\le 3.55 \times 10^{-15}$ ($\le 1.0 \times 10^{-7}$ threshold) across all 11 formalized theorems.
-2. **Rust Static Memory Arena Footprint**: `QuakeSnailArena` compiled with `const _: () = assert!(core::mem::size_of::<QuakeSnailArena>() <= 2_097_152);` (`~1.68 MB <= 2.0 MB` SRAM budget) and `0` dynamic heap allocations (`0.05455%` Broadcom BCM2712 Cortex-A76 LLd cache miss rate).
+2. **Rust Static Memory Arena Footprint**: `QuakeSnailArena` compiled with `const _: () = assert!(core::mem::size_of::<QuakeSnailArena>() <= 2_097_152);` (`1,758,016 B` / `1.68 MB <= 2.0 MB` SRAM budget, 64-byte aligned) and `0` dynamic heap allocations (`0.05494%` LLd miss rate with `0` capacity evictions in a 50M-reference cache simulation against Broadcom BCM2712 geometry, not measured on physical Raspberry Pi 5 hardware).
 3. **Python Active Heap Envelope**: `2.14 MB` peak active heap (`< 35.0 MB` ceiling) measured via `tracemalloc` over `1,000,000` streaming waveform samples.
 4. **Municipality KD-Tree Spatial Latency**: `0.08 ms`–`1.06 ms` (`< 2.0 ms` budget) per global hypocenter query across 671 indexed municipalities.
 5. **Zero Population-Counter Policy**: Strictly `0` occurrences of `countFelt`, `countStrong`, `feltMultiplier`, or population `atan` heuristics across `quakesnail/core/`, `quakesnail/spatial/`, and `studio/`.
@@ -29,7 +29,7 @@
 ```bash
 cargo test --manifest-path rust/quakesnail_rs/Cargo.toml -- --nocapture
 ```
-- **Expected**: `7 passed; 0 failed`, confirming static arena alignment and `<= 2.0 MB` SRAM footprint.
+- **Expected**: `10 passed; 0 failed`, confirming 64-byte static arena alignment (`1,758,016 B`) and `<= 2.0 MB` SRAM footprint.
 
 ### 2. Machine-Checked Theorem Numerical Audit
 ```bash
@@ -60,12 +60,12 @@ python -m pytest tests/ -v
 | **F2** | Beltrami Spike Preservation | `quakesnail.core.picking` | `test_picking.py` | Verified | Scenario 5 |
 | **F3** | 3-Point Discrete Morse Gating | `rust/quakesnail_rs` | `test_picking.py` | Verified | Scenario 2, 5 |
 | **F4** | 1-Sample Causal Deferral Glitch Shield | `rust/quakesnail_rs` | `test_rust_simd.py`, `test_referee.py` | Verified | Scenario 5 |
-| **F5** | $\mathcal H_{\mathrm{clock}} \oplus \mathcal H_{\mathrm{nope}}$ Microseism Quarantine | `quakesnail.core.picking` | `test_picking.py` | Verified | Scenario 1, 5 |
-| **F6** | Skew-Symmetric $\mathfrak{so}(C)$ Triad Association | `quakesnail.core.association` | `test_association.py`, `test_formalization.py` | Verified | Scenario 1, 2 |
+| F5 | $\mathcal H_{\mathrm{clock}} \oplus \mathcal H_{\mathrm{nope}}$ Microseism Quarantine | `quakesnail.core.picking` | `test_picking.py` | Verified | Scenario 1, 5 |
+| F6 | Skew-Symmetric $\mathfrak{so}(C)$ Triad Association | `quakesnail.core.association` | `test_association.py`, `test_formalization.py` | Verified | Scenario 1, 2 |
 | **F7** | Anti-Cluster Stealing & S-Wave Protection | `quakesnail.core.association` | `test_association.py`, `test_referee.py` | Verified | Scenario 2, 5 |
 | **F8** | Coarse-to-Fine 3D Hypocenter Inversion | `quakesnail.core.inversion` | `test_inversion.py`, `test_referee.py` | Verified | Scenarios 1–5 |
 | **F9** | 3D Pseudo-Bending Raytracing (`PREM` + Slab + Plume) | `quakesnail.core.inversion` | `test_inversion.py` | Verified | Scenarios 1, 3, 4 |
-| **F10** | $\mathrm{SO}(6)$ Kelvin-Mandel Stiffness Rotors | `quakesnail.core.inversion` | `test_inversion.py`, `test_formalization.py` | Verified | Scenario 1, 3 |
+| F10 | $\mathrm{SO}(6)$ Kelvin-Mandel Stiffness Rotors | `quakesnail.core.inversion` | `test_inversion.py`, `test_formalization.py` | Verified | Scenario 1, 3 |
 | **F11** | Analytical 3D Covariance Ellipsoids | `quakesnail.core.inversion` | `test_inversion.py`, `test_referee.py` | Verified | Scenario 2, 3 |
 | **F12** | Multi-Band Magnitude Estimation | `quakesnail.core.inversion` | `test_inversion.py`, `test_referee.py` | Verified | Scenarios 1, 3, 4 |
 | **F13** | SeedLink & miniSEED Streaming/Replay | `quakesnail.streaming` | `test_picking.py`, `test_rust_simd.py` | Verified | Scenario 5 |

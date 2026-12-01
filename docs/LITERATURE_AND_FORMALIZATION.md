@@ -44,12 +44,11 @@ A modern real-time EEW system operates under a strict latency budget:
 ```
 
 Where:
-- Travel time $\tau_\text{wave} = d_1 / v_P$ of the primary P-wave from hypocenter to the closest station
-  ($d_1 \approx 10\text{–}30\text{ km} \implies \Delta t \approx 1.7\text{–}5.0\text{ s}$).
-- Conversion and telemetry delays $\tau_\text{sensor}, \tau_\text{telemetry}$: Analog-to-digital conversion, packetization (miniSEED Steim2 record framing: typically $512\text{ bytes}$ or $1\text{ s}$ records), and SeedLink streaming latency over TCP/IP ($0.5\text{–}2.0\text{ s}$).
-- $\tau_{\text{pick/assoc}}$: Waveform arrival picking and multi-station phase association ($< 20\text{ ms}$ in compiled Rust SIMD).
-- $\tau_{\text{invert}}$: Coarse-to-fine hypocenter, origin time, and magnitude inversion ($< 5\text{ ms}$ via damped Huber-IRLS).
-- $\tau_{\text{disseminate}}$: Notification transport (USGS Wireless Emergency Alerts [WEA] via FEMA IPAWS takes $6\text{–}12\text{ s}$; smartphone push via MyShake or WebSocket feeds takes $1\text{–}3\text{ s}$; local tactical siren/relay triggers in $< 50\text{ ms}$).
+- **Primary Wave Travel Time**: $\tau_\text{wave} = d_1 / v_P$ from hypocenter to the closest station ($d \approx 10\text{–}30\text{ km} \implies \Delta t \approx 1.7\text{–}5.0\text{ s}$).
+- **Conversion and Telemetry Delays**: $\tau_\text{sensor}, \tau_\text{telemetry}$ cover analog-to-digital conversion, packetization (miniSEED Steim2 record framing: typically $512\text{ bytes}$ or $1\text{ s}$ records), and SeedLink streaming latency over TCP/IP ($0.5\text{–}2.0\text{ s}$).
+- **Picking and Association** ($\tau_{\text{pick/assoc}}$): Waveform arrival picking and multi-station phase association ($< 20\text{ ms}$ in compiled Rust SIMD).
+- **Hypocenter Inversion** ($\tau_{\text{invert}}$): Coarse-to-fine hypocenter, origin time, and magnitude inversion ($< 5\text{ ms}$ via damped Huber-IRLS).
+- **Alert Dissemination** ($\tau_{\text{disseminate}}$): Notification transport (USGS Wireless Emergency Alerts [WEA] via FEMA IPAWS takes $6\text{–}12\text{ s}$; smartphone push via MyShake or WebSocket feeds takes $1\text{–}3\text{ s}$; local tactical siren/relay triggers in $< 50\text{ ms}$).
 
 ### 2.2 Operational EEW Paradigms
 1. **Network-Based Point-Source Systems**:
@@ -88,8 +87,7 @@ In the USGS ShakeAlert 2019–2023 operational review (Kohler et al., 2023; Coch
 \text{STA}(t) = \frac{1}{N_\text{sta}} \sum_{k=0}^{N_\text{sta}-1} v(t-k)^2, \quad \text{LTA}(t) = \frac{1}{N_\text{lta}} \sum_{k=0}^{N_\text{lta}-1} v(t-k)^2, \quad R(t) = \frac{\text{STA}(t)}{\text{LTA}(t)}
 ```
 
-  *Failure Mode*: When an isolated SeedLink telemetry glitch occurs (e.g. single sample bit-flip with $v(t_0) = 10^5\text{ counts}$),
-  $\text{STA}$ jumps instantaneously by $\sim 10^{10} / N_\text{sta}$, causing $R(t) \gg 100$ and producing a high-confidence false pick.
+  *Failure Mode*: When an isolated SeedLink telemetry glitch occurs (e.g., single sample bit-flip of $10^5\text{ counts}$), $\text{STA}$ jumps instantaneously by $\sim 10^{10} / N_\text{sta}$, causing $R(t) \gg 100$ and producing a high-confidence false pick.
 - **Autoregressive AIC** (Akaike Information Criterion; Sleeman & van Eck, 1999):
 
 ```math
@@ -144,12 +142,12 @@ E_\text{persist}(t_0) = |v(t_0 + 1) - v_\text{baseline}|
 
 | Algorithm | Authors & Venue | Primary Mechanism | Advantages | Bottlenecks / Failure Modes |
 |---|---|---|---|---|
-| **REAL** | Zhang, Ellsworth, Beroza (2019, SRL; DOI: 10.1785/0220190052) | Grid search in 3D space-time, counting P and S picks within travel-time moveout windows | Simple, robust, physically constrained by 1D velocity models | Slow grid search $(O(N_\text{grid} \cdot N_\text{picks}))$; misses overlapping events; memory intensive |
+| REAL | Zhang, Ellsworth, Beroza (2019, SRL; DOI: 10.1785/0220190052) | Grid search in 3D space-time, counting P and S picks within travel-time moveout windows | Simple, robust, physically constrained by 1D velocity models | Slow grid search $(O(N_\text{grid} \cdot N_\text{picks}))$; misses overlapping events; memory intensive |
 | **GaMMA** | Zhu, McBrearty, Mousavi, Ellsworth, Beroza (2022, JGR; arXiv:2109.09008) | Gaussian Mixture Model via Expectation-Maximization (EM) clustering in space-time-amplitude | Unsupervised; jointly estimates origin time, hypocenter, and magnitude; recovers dense catalogs | Computationally heavy EM loops; sensitive to initial cluster seed count; can smear simultaneous events |
 | **PhaseLink** | Ross, Yue, Meier, Hauksson, Beroza (2019, BSSA; DOI: 10.1785/0120180292) | Deep Graph Convolutional Network (GCN) linking pairwise pick nodes | Fast inference on GPUs; learns complex travel-time moveout | Requires extensive training data; black-box failure modes; cannot run `no_std` on edge microcontrollers |
 | **PyOcto** | Münchmeyer (2024, Seismica; arXiv:2310.11157) | 4D space-time octree spatial partitioning combined with travel-time graph traversal | 10–50x faster than GaMMA/REAL; highly scalable; open-source Python/C++ | Dependent on octree resolution tuning; cluster stealing in high-density aftershock swarms |
 | **GlobalQuake (Legacy)** | xspanger3770 (2020–2024, GitHub) | Heuristic greedy nearest-cluster assignment (`ClusterAnalysis.java`) | Real-time streaming over SeedLink | Severe cluster stealing; false secondary S-wave split earthquakes; thrashing during swarms |
-| **QuakeSnail** | This Work | Deterministic $\mathfrak{so}(C)$ skew-symmetric triad tie-breaker & ring-buffer wavefront association | Zero spherical drift ($0.000\mathrm{e}+00$); strictly breaks symmetric ties; eliminates S-wave splits; $< 2.0\text{ MB}$ static arena | Requires calibrated travel-time lookups (TauP / Eikonal / PREM) |
+| QuakeSnail | This Work | Deterministic $\mathfrak{so}(C)$ skew-symmetric triad tie-breaker & ring-buffer wavefront association | Zero spherical drift ($0.000\mathrm{e}+00$); strictly breaks symmetric ties; eliminates S-wave splits; $< 2.0\text{ MB}$ static arena | Requires calibrated travel-time lookups (TauP / Eikonal / PREM) |
 
 ### 4.2 S-Wave and Teleseismic Disentanglement
 When an earthquake occurs, seismic stations record multiple wave types:
@@ -157,9 +155,9 @@ When an earthquake occurs, seismic stations record multiple wave types:
 - Secondary shear waves ($S$): slower body wave ($v_S \approx v_P / \sqrt{3} \approx 3.2\text{–}4.7\text{ km/s}$).
 - Surface waves (Rayleigh $R$, Love $L$): slowest, largest amplitude ($v_{\text{surf}} \approx 2.8\text{–}4.0\text{ km/s}$).
 - Core phases:
-  - $PmP$: Crust-mantle boundary (Moho) reflection.
-  - $PcP$: Core-mantle boundary (CMB) reflection ($R_{\text{CMB}} \approx 3480\text{ km}$).
-  - $PKP$ / $PKIKP$: Compressional waves traversing Earth's liquid outer core ($K$) and solid inner core ($I$) arriving at teleseismic epicentral distances $\Delta \ge 110^\circ\text{–}180^\circ$.
+  - Moho reflection ($PmP$): Crust-mantle boundary (Moho) reflection.
+  - CMB reflection ($PcP$): Core-mantle boundary (CMB) reflection ($R_{\text{CMB}} \approx 3480\text{ km}$).
+  - Core-transiting waves ($PKP$ / $PKIKP$): Compressional waves traversing Earth's liquid outer core ($K$) and solid inner core ($I$) arriving at teleseismic epicentral distances $\Delta \ge 110^\circ\text{–}180^\circ$.
 
 **The S-Wave Splitting Trap in Legacy Systems**:
 In legacy `GlobalQuake`, when a moderate-to-large earthquake occurs, stations at $50\text{–}300\text{ km}$ distance pick the S-wave arrival several tens of seconds after the P-wave. Because `ClusterAnalysis.java` lacks an antisymmetric cross-phase discriminator, the incoming cluster of high-amplitude S-wave picks is treated as a new, separate earthquake whose origin time is shifted by $\Delta t_{S-P} = d (\frac{1}{v_S} - \frac{1}{v_P})$. This causes the notorious **phantom secondary earthquake split**.
@@ -254,8 +252,11 @@ Solve the damped normal equations:
 \mathbf m^{(k+1)} = \mathbf m^{(k)} + \gamma \Delta \mathbf m^{(k)}
 ```
 
-Because $\lambda > 0$, matrix $\mathbf A = \mathbf G^T \mathbf W \mathbf G + \lambda \mathbf I_4$ is strictly positive definite,
-with condition number $\kappa(\mathbf A) \le (\sigma_\mathrm{max}(\mathbf G)^2 + \lambda) / \lambda < \infty$.
+Because $\lambda > 0$, the damped normal matrix is strictly positive definite with bounded condition number:
+
+```math
+\mathbf A = \mathbf G^T \mathbf W \mathbf G + \lambda \mathbf I_4, \quad \kappa(\mathbf A) \le \frac{\sigma_{\mathrm{max}}(\mathbf G)^2 + \lambda}{\lambda} < \infty
+```
 
 ### 5.3 Analytical Covariance Ellipsoids vs. 10 km Depth Collapse
 In legacy `GlobalQuake`, whenever stations are distant or located on one side of an event (large azimuthal gap), vertical derivatives $(G_{i, 3} = \partial T / \partial z, \; G_{i, 4} = 1)$ become nearly colinear. The legacy Gauss-Newton matrix becomes singular, causing the depth search to diverge. Legacy code patches this by hardcoding:
@@ -273,8 +274,11 @@ QuakeSnail evaluates the exact posterior covariance matrix:
 \boldsymbol\Sigma_\mathbf m = \sigma_\text{res}^2 \left( \mathbf G^T \mathbf W \mathbf G + \lambda \mathbf I_4 \right)^{-1}
 ```
 
-where $\sigma_\text{res}^2 = \frac{1}{N - 4} \sum_{i=1}^N w_i r_i^2$.
-The spatial $3 \times 3$ submatrix $\boldsymbol\Sigma_\mathbf x = \boldsymbol\Sigma_{1..3, 1..3}$ defines the 3D confidence ellipsoid:
+where the residual variance and spatial $3 \times 3$ submatrix define the 3D confidence ellipsoid:
+
+```math
+\sigma_\text{res}^2 = \frac{1}{N - 4} \sum_{i=1}^N w_i r_i^2, \quad \boldsymbol\Sigma_\mathbf x = \boldsymbol\Sigma_{1..3, 1..3}
+```
 
 ```math
 \mathcal E = \lbrace \mathbf x \in \mathbb R^3 : (\mathbf x - \mathbf x_h)^T \boldsymbol\Sigma_\mathbf x^{-1} (\mathbf x - \mathbf x_h) \le \Delta\chi^2_3(p) \rbrace
@@ -286,8 +290,7 @@ The principal semi-axes lengths are:
 a = \sqrt{\Delta\chi^2 \cdot \lambda_1}, \quad b = \sqrt{\Delta\chi^2 \cdot \lambda_2}, \quad c = \sqrt{\Delta\chi^2 \cdot \lambda_3}
 ```
 
-where eigenvalues $\lambda_1 \ge \lambda_2 \ge \lambda_3 > 0$
-belong to $\boldsymbol\Sigma_\mathbf x$.
+where $\lambda_1 \ge \lambda_2 \ge \lambda_3 > 0$ are the eigenvalues of the spatial covariance submatrix.
 
 Because the damping parameter satisfies $\lambda > 0$:
 
@@ -309,10 +312,10 @@ The ellipsoid is strictly non-degenerate, volume is strictly positive, and verti
 ```
 
    Where:
-   - $Y \in \lbrace \text{PGA}, \text{PGV}, \text{PSA}(T) \rbrace$
-   - $F_M$: Magnitude scaling (quadratic in $M$)
-   - $F_D = (c_1 + c_2(M - M_\text{ref})) \ln\sqrt{R_\text{rup}^2 + h^2}$: Geometrical spreading and anelastic attenuation
-   - $F_S = \gamma \ln\left( \frac{\min(V_{S30}, 1000)}{V_\text{ref}} \right)$: Linear and non-linear site amplification
+   - Ground-motion measure: $Y \in \lbrace \text{PGA}, \text{PGV}, \text{PSA}(T) \rbrace$
+   - Magnitude scaling ($F_M$): quadratic in $M$
+   - Geometrical spreading and anelastic attenuation: $F_D = (c_1 + c_2(M - M_\text{ref})) \ln\sqrt{R_\text{rup}^2 + h^2}$
+   - Linear and non-linear site amplification: $F_S = \gamma \ln\left( \frac{\min(V_{S30}, 1000)}{V_\text{ref}} \right)$
 2. **Anisotropic Subduction & Crustal Attenuation**:
    In subduction zones (e.g. Cascadia, Japan, Chile), attenuation is strongly anisotropic: seismic energy travels with very low attenuation along the high $Q$, high-velocity subducting oceanic lithosphere, but attenuates rapidly across the volcanic arc and back-arc mantle wedge.
    QuakeSnail models this using the Kelvin-Mandel stiffness rotor $\mathbf M(\theta)$:
@@ -908,8 +911,7 @@ S_t = \gamma S_{t-1} + K_t^T V_t, \quad O_t = Q_t S_t
    *Venue*: *Seismica*, 3(1), 1130. (Preprint: *arXiv:2310.11157*).  
    *DOI*: [10.26443/seismica.v3i1.1130](https://doi.org/10.26443/seismica.v3i1.1130)  
    *arXiv ID*: [arXiv:2310.11157](https://arxiv.org/abs/2310.11157)  
-   *Core Formulation*: Octree node refinement splitting space-time cell $\mathcal C = [x_1, x_2] \times [y_1, y_2] \times [z_1, z_2] \times [t_1, t_2]$ into 16 sub-octants
-   if candidate pick support exceeds minimum threshold $N_{\text{picks}} \ge K_{\min}$.
+   *Core Formulation*: Octree node refinement splitting space-time cell $\mathcal C = [x_1, x_2] \times [y_1, y_2] \times [z_1, z_2] \times [t_1, t_2]$ into 16 sub-octants when candidate pick support exceeds the minimum pick threshold.
 
 10. **Zhu, W., McBrearty, I. W., Mousavi, S. M., Ellsworth, W. L., & Beroza, G. C. (2022)**  
     *Title*: "Earthquake Phase Association Using a Bayesian Gaussian Mixture Model."  
@@ -992,8 +994,7 @@ p(t_i, A_i | k) = \mathcal N\left( t_i; t_k + T(\mathbf x _i, \mathbf m _k), \si
     *Title*: "Probabilistic Relationships between Ground-Motion Parameters and Modified Mercalli Intensity in California."  
     *Venue*: *Bulletin of the Seismological Society of America*, 102(1), 204–221.  
     *DOI*: [10.1785/0120110156](https://doi.org/10.1785/0120110156)  
-    *Core Formulation*: Piecewise bilinear transformation from $\log_{10}(\text{PGA})$
-    and $\log_{10}(\text{PGV})$ to Instrumental MMI.
+    *Core Formulation*: Piecewise bilinear transformation from $\log_{10}(\text{PGA}), \log_{10}(\text{PGV})$ to Instrumental MMI.
 
 18. **Boore, D. M., Stewart, J. P., Seyhan, E., & Atkinson, G. M. (2014)**  
     *Title*: "NGA-West2 Equations for Predicting PGA, PGV, and 5% Damped PSA for Shallow Crustal Earthquakes."  
@@ -1003,8 +1004,7 @@ p(t_i, A_i | k) = \mathcal N\left( t_i; t_k + T(\mathbf x _i, \mathbf m _k), \si
 19. **Japan Meteorological Agency (1996)**  
     *Title*: "Calculation Method of the Instrumental Seismic Intensity (Shindo)."  
     *Venue*: *JMA Technical Report*.  
-    *Core Algorithm*: Vector acceleration magnitude duration threshold $a_0$ at cumulative time $\tau = 0.3\text{ s}$ via bandpass filter
-    $F(f) = f^{-1/2} (1 + 0.694(f/f_0)^2)^{-1/2} (1 - \exp(-(f/f_c)^3))^{1/2}$.
+    *Core Algorithm*: Vector acceleration magnitude duration threshold at cumulative time $\tau = 0.3\text{ s}$ via bandpass filter $F(f) = f^{-1/2} (1 + 0.694(f/f_0)^2)^{-1/2} (1 - \exp(-(f/f_c)^3))^{1/2}$.
 
 20. **Zhang, Y., et al. (2024)**  
     *Title*: "QuakeFormer: A Uniform Approach to Earthquake Ground Motion Prediction Using Masked Transformers."  

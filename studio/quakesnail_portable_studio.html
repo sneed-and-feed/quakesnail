@@ -1070,6 +1070,53 @@ html, body {
 .dropzone-overlay.active {
   display: flex;
 }
+
+#globe-canvas, #globe-overlay-canvas {
+  touch-action: none;
+}
+
+/* Responsive Breakpoints for Tablet & Mobile Viewports */
+@media (max-width: 1120px) {
+  html, body {
+    height: auto;
+    min-height: 100vh;
+    overflow-y: auto;
+  }
+  .annunciator-strip {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .ctrl-group {
+    flex-wrap: wrap;
+  }
+  .workspace-grid {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(420px, 58vh) auto;
+    height: auto;
+    overflow: visible;
+  }
+  .telemetry-panel, .municipality-panel {
+    max-height: none;
+    overflow: visible;
+  }
+  .helicorder-panel {
+    min-height: 185px;
+  }
+}
+
+@media (max-width: 760px) {
+  .annunciator-strip {
+    padding: 6px 8px;
+    font-size: 9.5px;
+  }
+  .viewport-overlay-hud {
+    font-size: 8.5px;
+    max-width: calc(100% - 16px);
+  }
+  .pip-waveform-box {
+    display: none;
+  }
+}
 </style>
 </head>
 <body>
@@ -1134,6 +1181,9 @@ html, body {
 
     <button class="btn" id="btn-alarm" title="Toggle Web Audio Synthesized Siren">
       <span id="alarm-icon">&#128264;</span> ALARM: <span id="alarm-state">OFF</span>
+    </button>
+    <button class="btn" id="btn-export-c-header" title="Download ANSI C99/C11 quakesnail.h C-ABI Header (1,758,016 B Arena)">
+      .H ABI
     </button>
     <span id="utc-live-clock" style="font-weight:700; font-size:9.5px; color:var(--text-bright); white-space:nowrap; text-align:right;">24/10/2026 14:21:33 UTC</span>
   </div>
@@ -1292,7 +1342,7 @@ html, body {
       <div>VIEW: <span id="hud-cam-preset" style="color:var(--text-bright);">EPICENTER ORBIT</span> | RENDERER: <span id="hud-renderer-mode" style="color:var(--emerald);">WEBGL2 + 3D VECTOR HUD</span></div>
       <div>P-WAVE SPEED: <span style="color:var(--cyan);">7.8 km/s</span> | S-WAVE: <span style="color:var(--amber);">4.4 km/s</span></div>
       <div>EXPANDING RADIUS: <span id="hud-radius-p" style="color:var(--cyan);">0 km</span> (P) / <span id="hud-radius-s" style="color:var(--amber);">0 km</span> (S)</div>
-      <div>DRAG: ROTATE 3D GLOBE | SCROLL: ZOOM | CLICK TRIANGLE: MONITOR STATION</div>
+      <div>DRAG/TOUCH: ROTATE 3D GLOBE | SCROLL/PINCH: ZOOM | KEYS: SPACE/R/F/N/S/A/C/1-3</div>
     </div>
 
     <!-- Bottom-Left Picture-in-Picture Live Station Waveform Monitor -->
@@ -3135,33 +3185,75 @@ window.QUAKESNAIL_OFFLINE_SCENARIOS = /*JSON_START*/{"scenario_subduction_megath
     oCtx.restore();
   }
 
-  // Camera Orbit Controls + Station Click Selection
-  canvas.addEventListener("mousedown", (e) => {
-    state.camera.isDragging = true;
-    state.camera.lastMouseX = e.clientX;
-    state.camera.lastMouseY = e.clientY;
+  // Camera Orbit Controls (Unified Pointer Events: Mouse + Touch Orbit + Pinch Zoom) + Station Selection
+  const activePointers = new Map();
+  let lastPinchDist = null;
+
+  canvas.addEventListener("pointerdown", (e) => {
+    if (canvas.setPointerCapture) {
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activePointers.size === 1) {
+      state.camera.isDragging = true;
+      state.camera.lastMouseX = e.clientX;
+      state.camera.lastMouseY = e.clientY;
+      lastPinchDist = null;
+    } else if (activePointers.size === 2) {
+      state.camera.isDragging = false;
+      const pts = Array.from(activePointers.values());
+      lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    }
     initAudio();
 
-    // Check if user clicked a station triangle on the globe
-    const rect = canvas.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
-    for (let i = 0; i < state.projectedStations.length; i++) {
-      const st = state.projectedStations[i];
-      if (Math.hypot(mx - st.x, my - st.y) <= st.r + 3) {
-        state.selectedPipStationIdx = st.stationIndex;
-        const pipSel = document.getElementById("pip-station-select");
-        if (pipSel) pipSel.value = String(st.stationIndex);
-        break;
+    // Check if user tapped/clicked a station triangle on the globe
+    if (activePointers.size === 1) {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      for (let i = 0; i < state.projectedStations.length; i++) {
+        const st = state.projectedStations[i];
+        if (Math.hypot(mx - st.x, my - st.y) <= st.r + 5) {
+          state.selectedPipStationIdx = st.stationIndex;
+          const pipSel = document.getElementById("pip-station-select");
+          if (pipSel) pipSel.value = String(st.stationIndex);
+          break;
+        }
       }
     }
   });
 
-  window.addEventListener("mouseup", () => {
-    state.camera.isDragging = false;
-  });
+  function releasePointer(e) {
+    activePointers.delete(e.pointerId);
+    if (activePointers.size < 2) lastPinchDist = null;
+    if (activePointers.size === 0) {
+      state.camera.isDragging = false;
+    } else if (activePointers.size === 1) {
+      const remaining = activePointers.values().next().value;
+      state.camera.isDragging = true;
+      state.camera.lastMouseX = remaining.x;
+      state.camera.lastMouseY = remaining.y;
+    }
+  }
 
-  window.addEventListener("mousemove", (e) => {
+  window.addEventListener("pointerup", releasePointer);
+  window.addEventListener("pointercancel", releasePointer);
+
+  window.addEventListener("pointermove", (e) => {
+    if (!activePointers.has(e.pointerId)) return;
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointers.size === 2) {
+      const pts = Array.from(activePointers.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      if (lastPinchDist !== null && dist > 1) {
+        const delta = (lastPinchDist - dist) * 0.008;
+        state.camera.targetDistance = Math.max(1.08, Math.min(5.5, state.camera.targetDistance + delta));
+      }
+      lastPinchDist = dist;
+      return;
+    }
+
     if (!state.camera.isDragging) return;
     const dx = e.clientX - state.camera.lastMouseX;
     const dy = e.clientY - state.camera.lastMouseY;
@@ -4927,6 +5019,105 @@ window.QUAKESNAIL_OFFLINE_SCENARIOS = /*JSON_START*/{"scenario_subduction_megath
 
   modal.addEventListener("click", (e) => {
     if (e.target === modal) modal.classList.remove("active");
+  });
+
+  // ANSI C99/C11 Header Export Parity (matches rust/quakesnail_rs/include/quakesnail.h)
+  const exportCHeaderBtn = document.getElementById("btn-export-c-header");
+  if (exportCHeaderBtn) {
+    exportCHeaderBtn.addEventListener("click", () => {
+      const scen = getActiveScenario();
+      const headerLines = [
+        "/* quakesnail.h -- ANSI C99/C11 C-ABI Contract Exported from QuakeSnail Studio",
+        " * Active Scenario: " + ((scen && scen.name) || "default"),
+        " * Static 64-byte aligned arena: 1,758,016 bytes (27,469 cache lines <= 2.0 MB SRAM)",
+        " * License: CC0-1.0 (Public Domain)",
+        " */",
+        "#ifndef QUAKESNAIL_H",
+        "#define QUAKESNAIL_H",
+        "#include <stddef.h>",
+        "#include <stdint.h>",
+        "#ifdef __cplusplus",
+        'extern "C" {',
+        "#endif",
+        "#define QUAKESNAIL_MAX_STATIONS 256",
+        "#define QUAKESNAIL_WAVEFORM_RING_CAPACITY 512",
+        "#define QUAKESNAIL_NUM_BANDS 3",
+        "#define QUAKESNAIL_MAX_PICKS 128",
+        "#define QUAKESNAIL_MAX_CLUSTERS 16",
+        "#define QUAKESNAIL_MAX_RAYS 64",
+        "#define QUAKESNAIL_RAY_DISCRETIZATION 64",
+        "#define QUAKESNAIL_CASCADE_DIM 8",
+        "#define QUAKESNAIL_ARENA_MAX_BYTES 2097152",
+        "#define QUAKESNAIL_ARENA_SIZE_BYTES_64 1758016",
+        "typedef struct StationSlot StationSlot;",
+        "typedef struct PickSlot PickSlot;",
+        "typedef struct ClusterSlot ClusterSlot;",
+        "typedef struct StationChannelState StationChannelState;",
+        "typedef struct HypocenterResult HypocenterResult;",
+        "typedef struct QuakeSnailArena QuakeSnailArena;",
+        "QuakeSnailArena *quakesnail_arena_new(void);",
+        "void quakesnail_arena_free(QuakeSnailArena *arena);",
+        "void quakesnail_arena_reset(QuakeSnailArena *arena);",
+        "size_t quakesnail_get_arena_size_bytes(void);",
+        "int32_t quakesnail_register_station(QuakeSnailArena *arena, int32_t station_id, float lat_deg, float lon_deg, float alt_m);",
+        "int32_t quakesnail_push_sample(QuakeSnailArena *arena, int32_t station_idx, float raw_sample, float dt, PickSlot *out_pick);",
+        "int32_t quakesnail_process_station_waveform(QuakeSnailArena *arena, size_t station_idx, size_t band_idx, const float *samples, size_t count);",
+        "int32_t quakesnail_associate_phases(QuakeSnailArena *arena, size_t max_clusters);",
+        "int32_t quakesnail_associate_wavefronts(QuakeSnailArena *arena, const float *w_rec, ClusterSlot *out_cluster);",
+        "int32_t quakesnail_invert_hypocenter(QuakeSnailArena *arena, size_t cluster_idx, HypocenterResult *out_hypo);",
+        "int32_t quakesnail_invert_hypocenter_huber(QuakeSnailArena *arena, int32_t cluster_idx, float lambda_ridge, int32_t max_iter, float *out_lat_lon_depth_time, float *out_covariance_3x3);",
+        "int32_t quakesnail_raytrace_prem_slab(const float *src_xyz, const float *rcv_xyz, int32_t phase, float slab_dip_deg, float slab_azimuth_deg, float *out_ray_xyz, int32_t num_nodes, float *out_travel_time);",
+        "#ifdef __cplusplus",
+        "}",
+        "#endif",
+        "#endif /* QUAKESNAIL_H */",
+        ""
+      ];
+      const blob = new Blob([headerLines.join("\n")], { type: "text/x-c;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "quakesnail.h";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+  }
+
+  // Keyboard Shortcuts (Space: Play/Pause, R: Reset, F: Focus, N: North, S: Slab, A: Auto-Rotate, C/Esc: Cutaway, 1/2/3: Speed)
+  window.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : "";
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.code === "Space") {
+      e.preventDefault();
+      document.getElementById("btn-play-pause").click();
+    } else if (e.key === "r" || e.key === "R") {
+      document.getElementById("btn-reset").click();
+    } else if (e.key === "f" || e.key === "F") {
+      document.getElementById("btn-cam-focus").click();
+    } else if (e.key === "n" || e.key === "N") {
+      document.getElementById("btn-cam-north").click();
+    } else if (e.key === "s" || e.key === "S") {
+      document.getElementById("btn-cam-slab").click();
+    } else if (e.key === "a" || e.key === "A") {
+      document.getElementById("btn-cam-autorotate").click();
+    } else if (e.key === "c" || e.key === "C") {
+      if (modal.classList.contains("active")) {
+        modal.classList.remove("active");
+      } else {
+        modal.classList.add("active");
+        renderCutaway();
+      }
+    } else if (e.key === "Escape") {
+      modal.classList.remove("active");
+    } else if (e.key === "1") {
+      document.getElementById("btn-speed-1x").click();
+    } else if (e.key === "2") {
+      document.getElementById("btn-speed-5x").click();
+    } else if (e.key === "3") {
+      document.getElementById("btn-speed-20x").click();
+    }
   });
 
   // Drag & Drop Handling (GeoJSON, QuakeML, or binary miniSEED .mseed)

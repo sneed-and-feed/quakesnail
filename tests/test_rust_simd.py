@@ -57,6 +57,7 @@ from quakesnail._quakesnail_native import (
     StationChannelState,
     StationSlot,
     WAVEFORM_RING_CAPACITY,
+    allocate_aligned_arena,
     get_native_lib,
     is_native_available,
     py_biquad_step,
@@ -128,14 +129,24 @@ class TestRustSimdTier1:
         # Verify against ctypes sizeof(QuakeSnailArena)
         assert ctypes.sizeof(QuakeSnailArena) <= ARENA_MAX_BYTES
 
-        # If compiled Rust library is available, verify actual exported C-ABI arena byte size
+        # If compiled Rust library is available, verify exact exported C-ABI arena byte size match
         native_lib = get_native_lib()
+        if os.environ.get("TRIAD_REQUIRE_NATIVE", "0") == "1":
+            assert native_lib is not None, "TRIAD_REQUIRE_NATIVE=1 requires compiled quakesnail_rs library"
         if native_lib is not None:
             rust_arena_size = native_lib.quakesnail_get_arena_size_bytes()
             assert rust_arena_size <= ARENA_MAX_BYTES, (
                 f"Compiled Rust arena {rust_arena_size} exceeded {ARENA_MAX_BYTES} B limit"
             )
             assert 1_500_000 <= rust_arena_size <= 2_097_152
+            assert rust_arena_size % 64 == 0
+            assert ctypes.sizeof(QuakeSnailArena) == rust_arena_size, (
+                f"ctypes QuakeSnailArena ({ctypes.sizeof(QuakeSnailArena)}) != Rust ({rust_arena_size})"
+            )
+
+        # Verify 64-byte aligned arena wrapper helper
+        aligned_arena, _backing = allocate_aligned_arena()
+        assert ctypes.addressof(aligned_arena) % 64 == 0
 
 
     def test_struct_alignments_and_padding(self):
@@ -193,29 +204,43 @@ class TestRustSimdTier1:
 
     def test_native_bridge_rust_c_abi_export_parity(self):
         """Verify QuakeSnailNativeBridge binds genuine Rust C-ABI exports with float32 parity."""
+        if os.environ.get("TRIAD_REQUIRE_NATIVE", "0") == "1":
+            assert is_native_available(), "TRIAD_REQUIRE_NATIVE=1 requires native quakesnail_rs library"
+
         bridge = QuakeSnailNativeBridge()
         assert bridge is not None
         if is_native_available():
             assert bridge.use_native is True
             assert bridge._arena_ptr is not None
+            assert ctypes.addressof(bridge._arena_ptr.contents) % 64 == 0
 
-        # Test station registration across boundary
+        # Test station registration across boundary & NaN rejection
         idx = bridge.register_station(42, 35.6895, 139.6917, 40.0)
         assert idx == 0
+        with pytest.raises(ValueError):
+            bridge.register_station(43, float("nan"), 139.0, 0.0)
 
-        # Test single-step sample push through C-ABI
-        status, pick = bridge.push_sample(0, 1.25, 0.02)
-        assert isinstance(status, int)
-        assert status >= 0
+        # Test single-step sample push parity between native and Python fallback
+        py_bridge = QuakeSnailNativeBridge(force_python=True)
+        assert py_bridge.register_station(42, 35.6895, 139.6917, 40.0) == 0
+        for sample in [0.01] * 25 + [1.25]:
+            status_nat, _ = bridge.push_sample(0, sample, 0.02)
+            status_py, _ = py_bridge.push_sample(0, sample, 0.02)
+            assert isinstance(status_nat, int) and status_nat >= 0
+            assert isinstance(status_py, int) and status_py >= 0
 
-        # Test raytracing via C-ABI
-        src = (0.0, 0.0, 30.0)
-        rcv = (50.0, 50.0, 0.0)
+        # Test raytracing via C-ABI and finiteness guard
+        src = (35.0, 139.0, 30.0)
+        rcv = (36.0, 140.0, 0.0)
         tt, nodes = bridge.raytrace(src, rcv, phase=0, num_nodes=16)
         assert tt > 0.0
         assert nodes.shape == (16, 3)
+        assert np.all(np.isfinite(nodes))
+        with pytest.raises(ValueError):
+            bridge.raytrace((float("inf"), 0.0, 0.0), rcv, phase=0, num_nodes=16)
 
         bridge.reset()
+        py_bridge.reset()
 
 
 # ===========================================================================

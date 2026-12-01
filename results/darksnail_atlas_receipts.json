@@ -1,20 +1,20 @@
 {
-  "schema_version": "1.0.0",
+  "schema_version": "1.1.0",
   "system": "QuakeSnail",
   "package_version": "0.1.0",
-  "timestamp_utc": "2026-10-25T20:20:50Z",
+  "timestamp_utc": "2026-12-01T06:14:30Z",
   "architecture_receipts": {
-    "target_hardware": "BCM2712 Cortex-A76 / x86_64 SIMD",
+    "target_hardware": "Broadcom BCM2712 Cortex-A76 (simulated cache geometry) / x86_64 SIMD",
     "neon_128bit_compliance": true,
-    "cache_line_alignment_bytes": 32,
+    "cache_line_alignment_bytes": 64,
     "rust_simd_arena": {
       "max_stations": 256,
       "waveform_ring_capacity_samples": 512,
       "bands": 3,
-      "arena_static_footprint_bytes": 1745552,
-      "arena_static_footprint_mb": 1.6647,
+      "arena_static_footprint_bytes": 1758016,
+      "arena_static_footprint_mb": 1.6766,
       "arena_sram_limit_mb": 2.0,
-      "allocation_policy": "#![no_std] zero-heap pre-allocated static arena",
+      "allocation_policy": "#![no_std] zero-heap pre-allocated 64-byte aligned static arena",
       "compliant": true
     },
     "python_runtime_envelope": {

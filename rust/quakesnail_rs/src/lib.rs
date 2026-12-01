@@ -14,19 +14,47 @@
 
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
 #![allow(dead_code)]
-#![allow(unused_unsafe)]
 
-#[cfg(all(not(feature = "std"), not(test)))]
+#[cfg(all(
+    not(feature = "std"),
+    not(test),
+    not(feature = "external-panic-handler")
+))]
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
-    loop {}
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("ud2", options(noreturn, nostack, nomem));
+    }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("brk #1", options(noreturn, nostack, nomem));
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        core::arch::wasm32::unreachable();
+    }
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "wasm32"
+    )))]
+    loop {
+        core::hint::spin_loop();
+    }
 }
 
-#[cfg(all(not(feature = "std"), not(test), not(windows), not(target_arch = "wasm32")))]
-#[no_mangle]
-pub extern "C" fn rust_eh_personality() {}
+#[cfg(all(
+    not(feature = "std"),
+    not(test),
+    not(feature = "external-panic-handler"),
+    not(windows),
+    not(target_arch = "wasm32")
+))]
+#[export_name = "rust_eh_personality"]
+pub extern "C" fn quakesnail_eh_personality() {}
 
-#[cfg(all(not(feature = "std"), not(test), target_os = "macos"))]
+#[cfg(all(not(feature = "std"), not(test), target_vendor = "apple"))]
 #[link(name = "System")]
 extern "C" {}
 
@@ -287,25 +315,34 @@ impl QuakeSnailArena {
             self.ring_heads[s] = 0;
             self.clock_mask[s] = 0;
             self.nope_mask[s] = 1;
-            for b in 0..NUM_BANDS {
-                self.channel_states[s][b] = StationChannelState::default();
-            }
+            self.channel_states[s].fill(StationChannelState::default());
         }
-        for p in 0..MAX_PICKS {
-            self.picks[p] = PickSlot::default();
-        }
-        for c in 0..MAX_CLUSTERS {
-            self.clusters[c] = ClusterSlot::default();
-        }
+        self.picks.fill(PickSlot::default());
+        self.clusters.fill(ClusterSlot::default());
     }
+}
+
+#[inline(always)]
+fn is_aligned_non_null<T>(ptr: *const T) -> bool {
+    !ptr.is_null() && (ptr as usize).is_multiple_of(core::mem::align_of::<T>())
+}
+
+#[inline(always)]
+unsafe fn arena_as_mut<'a>(arena: *mut QuakeSnailArena) -> Option<&'a mut QuakeSnailArena> {
+    if !is_aligned_non_null(arena) {
+        return None;
+    }
+    Some(&mut *arena)
 }
 
 // --- C-ABI Extern "C" Interface ---
 
-/// Returns a pointer to the static pre-allocated `QuakeSnailArena` (< 2.0 MB SRAM) with 0 dynamic heap allocations.
+/// Returns a pointer to the static pre-allocated 64-byte aligned `QuakeSnailArena` (< 2.0 MB SRAM)
+/// with 0 dynamic heap allocations.
 ///
 /// # Safety
-/// Caller must ensure that when no longer needed, the returned pointer is passed to `quakesnail_arena_free`.
+/// Caller must ensure exclusive access while mutating the global static arena and may pass the
+/// returned pointer to `quakesnail_arena_free` when finished.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_arena_new() -> *mut QuakeSnailArena {
     let ptr = &raw mut GLOBAL_ARENA;
@@ -313,7 +350,7 @@ pub unsafe extern "C" fn quakesnail_arena_new() -> *mut QuakeSnailArena {
     ptr
 }
 
-/// Deallocates/resets a `QuakeSnailArena` instance previously allocated by `quakesnail_arena_new`.
+/// Resets a `QuakeSnailArena` instance previously obtained from `quakesnail_arena_new`.
 ///
 /// # Safety
 /// If non-null, `arena` must be a valid pointer obtained from `quakesnail_arena_new`.
@@ -327,10 +364,10 @@ pub unsafe extern "C" fn quakesnail_arena_free(arena: *mut QuakeSnailArena) {
 /// Resets the internal state and counters of a `QuakeSnailArena`.
 ///
 /// # Safety
-/// `arena` must be a valid, aligned, non-null pointer to an initialized `QuakeSnailArena`.
+/// `arena` must be a valid, 64-byte aligned, non-null pointer to an initialized `QuakeSnailArena`.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_arena_reset(arena: *mut QuakeSnailArena) {
-    if let Some(a) = arena.as_mut() {
+    if let Some(a) = arena_as_mut(arena) {
         a.reset();
     }
 }
@@ -347,7 +384,7 @@ pub unsafe extern "C" fn quakesnail_get_arena_size_bytes() -> usize {
 /// Registers a new seismic station slot in the arena.
 ///
 /// # Safety
-/// `arena` must be a valid, aligned, non-null pointer to an initialized `QuakeSnailArena`.
+/// `arena` must be a valid, 64-byte aligned, non-null pointer to an initialized `QuakeSnailArena`.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_register_station(
     arena: *mut QuakeSnailArena,
@@ -356,10 +393,13 @@ pub unsafe extern "C" fn quakesnail_register_station(
     lon_deg: f32,
     alt_m: f32,
 ) -> i32 {
-    let a = match arena.as_mut() {
+    let a = match arena_as_mut(arena) {
         Some(ptr) => ptr,
         None => return -1,
     };
+    if !lat_deg.is_finite() || !lon_deg.is_finite() || !alt_m.is_finite() {
+        return -3;
+    }
     if a.num_stations >= MAX_STATIONS {
         return -2;
     }
@@ -371,9 +411,9 @@ pub unsafe extern "C" fn quakesnail_register_station(
         alt_m,
         active: 1,
     };
-    for b in 0..NUM_BANDS {
-        a.channel_states[idx][b].sample_rate_hz = 50.0;
-        a.channel_states[idx][b].noise_var = 1.0;
+    for st in &mut a.channel_states[idx] {
+        st.sample_rate_hz = 50.0;
+        st.noise_var = 1.0;
     }
     a.num_stations += 1;
     idx as i32
@@ -382,8 +422,8 @@ pub unsafe extern "C" fn quakesnail_register_station(
 /// Pushes a single raw sample to the station ring buffer and updates channel state.
 ///
 /// # Safety
-/// `arena` must be a valid, aligned, non-null pointer to an initialized `QuakeSnailArena`.
-/// `out_pick`, if non-null, must point to valid, writable memory for a `PickSlot`.
+/// `arena` must be a valid, 64-byte aligned, non-null pointer to an initialized `QuakeSnailArena`.
+/// `out_pick`, if non-null, must point to valid, aligned, writable memory for a `PickSlot`.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_push_sample(
     arena: *mut QuakeSnailArena,
@@ -392,17 +432,27 @@ pub unsafe extern "C" fn quakesnail_push_sample(
     dt: f32,
     out_pick: *mut PickSlot,
 ) -> i32 {
-    let a = match arena.as_mut() {
+    let a = match arena_as_mut(arena) {
         Some(ptr) => ptr,
         None => return -1,
     };
-    let s_idx = station_idx as usize;
-    if s_idx >= a.num_stations {
+    if station_idx < 0 {
         return -2;
     }
+    let s_idx = station_idx as usize;
+    if s_idx >= a.num_stations || s_idx >= MAX_STATIONS {
+        return -2;
+    }
+    if !out_pick.is_null() && !is_aligned_non_null(out_pick) {
+        return -1;
+    }
 
-    let fs = if dt > 0.0 { 1.0 / dt } else { 50.0 };
-    let head = a.ring_heads[s_idx];
+    let fs = if dt.is_finite() && dt > 0.0 {
+        (1.0 / dt).clamp(1.0, 1000.0)
+    } else {
+        50.0
+    };
+    let head = a.ring_heads[s_idx] % WAVEFORM_RING_CAPACITY;
     let is_quar = a.clock_mask[s_idx] != 0;
 
     let mut emitted_class = CLASSIFICATION_NOMINAL;
@@ -443,7 +493,9 @@ pub unsafe extern "C" fn quakesnail_push_sample(
             }
         } else if event.classification == CLASSIFICATION_GLINT_REJECTED && band == 0 {
             emitted_class = CLASSIFICATION_GLINT_REJECTED;
-        } else if event.classification == CLASSIFICATION_PENDING_IMPULSE && emitted_class == CLASSIFICATION_NOMINAL {
+        } else if event.classification == CLASSIFICATION_PENDING_IMPULSE
+            && emitted_class == CLASSIFICATION_NOMINAL
+        {
             emitted_class = CLASSIFICATION_PENDING_IMPULSE;
         }
     }
@@ -451,7 +503,7 @@ pub unsafe extern "C" fn quakesnail_push_sample(
     a.ring_heads[s_idx] = (head + 1) % WAVEFORM_RING_CAPACITY;
 
     // Check microseism periodic autocorrelation every 64 samples
-    if head % 64 == 0 {
+    if head.is_multiple_of(64) {
         let max_r = filter::check_microseism_autocorrelation(
             &a.waveforms,
             s_idx,
@@ -474,8 +526,8 @@ pub unsafe extern "C" fn quakesnail_push_sample(
 /// Processes a slice of waveform samples for a given station and band.
 ///
 /// # Safety
-/// `arena` must be a valid, aligned, non-null pointer to an initialized `QuakeSnailArena`.
-/// `samples` must point to an array of at least `count` readable contiguous `f32` elements.
+/// `arena` must be a valid, 64-byte aligned, non-null pointer to an initialized `QuakeSnailArena`.
+/// `samples` must point to an aligned array of at least `count` readable contiguous `f32` elements.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_process_station_waveform(
     arena: *mut QuakeSnailArena,
@@ -484,11 +536,18 @@ pub unsafe extern "C" fn quakesnail_process_station_waveform(
     samples: *const f32,
     count: usize,
 ) -> i32 {
-    let a = match arena.as_mut() {
+    let a = match arena_as_mut(arena) {
         Some(ptr) => ptr,
         None => return -1,
     };
-    if station_idx >= a.num_stations || band_idx >= NUM_BANDS || samples.is_null() {
+    if station_idx >= a.num_stations || station_idx >= MAX_STATIONS || band_idx >= NUM_BANDS {
+        return -2;
+    }
+    if count == 0 {
+        return CLASSIFICATION_NOMINAL;
+    }
+    if !is_aligned_non_null(samples) || count > (isize::MAX as usize) / core::mem::size_of::<f32>()
+    {
         return -2;
     }
 
@@ -505,7 +564,7 @@ pub unsafe extern "C" fn quakesnail_process_station_waveform(
             &mut a.channel_states[station_idx][band_idx],
             is_quar,
         );
-        let head = a.ring_heads[station_idx];
+        let head = a.ring_heads[station_idx] % WAVEFORM_RING_CAPACITY;
         let buf_offset = (station_idx * NUM_BANDS + band_idx) * WAVEFORM_RING_CAPACITY;
         a.waveforms[buf_offset + head] = event.sample_val;
         a.ring_heads[station_idx] = (head + 1) % WAVEFORM_RING_CAPACITY;
@@ -518,13 +577,13 @@ pub unsafe extern "C" fn quakesnail_process_station_waveform(
 /// Associates recorded phase picks into event clusters.
 ///
 /// # Safety
-/// `arena` must be a valid, aligned, non-null pointer to an initialized `QuakeSnailArena`.
+/// `arena` must be a valid, 64-byte aligned, non-null pointer to an initialized `QuakeSnailArena`.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_associate_phases(
     arena: *mut QuakeSnailArena,
     _max_clusters: usize,
 ) -> i32 {
-    let a = match arena.as_mut() {
+    let a = match arena_as_mut(arena) {
         Some(ptr) => ptr,
         None => return -1,
     };
@@ -541,21 +600,30 @@ pub unsafe extern "C" fn quakesnail_associate_phases(
 /// Associates phase wavefronts using an optional custom cascade tensor.
 ///
 /// # Safety
-/// `arena` must be a valid, aligned, non-null pointer to an initialized `QuakeSnailArena`.
-/// If non-null, `w_rec` must point to `CASCADE_DIM^3` contiguous readable `f32` elements.
-/// If non-null, `out_cluster` must point to valid writable memory for a `ClusterSlot`.
+/// `arena` must be a valid, 64-byte aligned, non-null pointer to an initialized `QuakeSnailArena`.
+/// If non-null, `w_rec` must point to `CASCADE_DIM^3` contiguous aligned readable `f32` elements.
+/// If non-null, `out_cluster` must point to valid aligned writable memory for a `ClusterSlot`.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_associate_wavefronts(
     arena: *mut QuakeSnailArena,
     w_rec: *const f32,
     out_cluster: *mut ClusterSlot,
 ) -> i32 {
-    let a = match arena.as_mut() {
+    let a = match arena_as_mut(arena) {
         Some(ptr) => ptr,
         None => return -1,
     };
+    if !out_cluster.is_null() && !is_aligned_non_null(out_cluster) {
+        return -1;
+    }
     if !w_rec.is_null() {
+        if !is_aligned_non_null(w_rec) {
+            return -1;
+        }
         let w_slice = core::slice::from_raw_parts(w_rec, CASCADE_DIM * CASCADE_DIM * CASCADE_DIM);
+        if w_slice.iter().any(|v| !v.is_finite()) {
+            return -3;
+        }
         a.triad_tensor.copy_from_slice(w_slice);
     }
     let res = associate::associate_picks_in_arena(
@@ -575,19 +643,20 @@ pub unsafe extern "C" fn quakesnail_associate_wavefronts(
 /// Inverts the hypocenter for the specified cluster.
 ///
 /// # Safety
-/// `arena` must be a valid, aligned, non-null pointer to an initialized `QuakeSnailArena`.
-/// `out_hypo` must point to valid writable memory for a `HypocenterResult`.
+/// `arena` must be a valid, 64-byte aligned, non-null pointer to an initialized `QuakeSnailArena`.
+/// `out_hypo` must point to valid aligned writable memory for a `HypocenterResult`.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_invert_hypocenter(
     arena: *mut QuakeSnailArena,
     cluster_idx: usize,
     out_hypo: *mut HypocenterResult,
 ) -> i32 {
-    let a = match arena.as_mut() {
+    let a = match arena_as_mut(arena) {
         Some(ptr) => ptr,
         None => return -1,
     };
-    if cluster_idx >= a.num_clusters || out_hypo.is_null() {
+    if cluster_idx >= a.num_clusters || cluster_idx >= MAX_CLUSTERS || !is_aligned_non_null(out_hypo)
+    {
         return -2;
     }
     invert::invert_cluster_hypocenter(
@@ -604,9 +673,9 @@ pub unsafe extern "C" fn quakesnail_invert_hypocenter(
 /// Inverts the hypocenter using damped Huber-IRLS.
 ///
 /// # Safety
-/// `arena` must be a valid, aligned, non-null pointer to an initialized `QuakeSnailArena`.
-/// If non-null, `out_lat_lon_depth_time` must point to at least 4 writable `f32` elements.
-/// If non-null, `out_covariance_3x3` must point to at least 9 writable `f32` elements.
+/// `arena` must be a valid, 64-byte aligned, non-null pointer to an initialized `QuakeSnailArena`.
+/// If non-null, `out_lat_lon_depth_time` must point to at least 4 aligned writable `f32` elements.
+/// If non-null, `out_covariance_3x3` must point to at least 9 aligned writable `f32` elements.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_invert_hypocenter_huber(
     arena: *mut QuakeSnailArena,
@@ -616,13 +685,21 @@ pub unsafe extern "C" fn quakesnail_invert_hypocenter_huber(
     out_lat_lon_depth_time: *mut f32,
     out_covariance_3x3: *mut f32,
 ) -> i32 {
-    let a = match arena.as_mut() {
+    let a = match arena_as_mut(arena) {
         Some(ptr) => ptr,
         None => return -1,
     };
-    let c_idx = cluster_idx as usize;
-    if c_idx >= a.num_clusters {
+    if cluster_idx < 0 || !lambda_ridge.is_finite() || lambda_ridge < 0.0 || max_iter <= 0 {
         return -2;
+    }
+    let c_idx = cluster_idx as usize;
+    if c_idx >= a.num_clusters || c_idx >= MAX_CLUSTERS {
+        return -2;
+    }
+    if (!out_lat_lon_depth_time.is_null() && !is_aligned_non_null(out_lat_lon_depth_time))
+        || (!out_covariance_3x3.is_null() && !is_aligned_non_null(out_covariance_3x3))
+    {
+        return -1;
     }
     let mut hypo_res = HypocenterResult::default();
     let ret = invert::invert_cluster_hypocenter(
@@ -662,9 +739,10 @@ pub unsafe extern "C" fn quakesnail_invert_hypocenter_huber(
 /// Computes 3D pseudo-bending raytracing across 1D PREM + slab.
 ///
 /// # Safety
-/// `src_xyz` and `rcv_xyz` must each point to at least 3 readable `f32` elements.
-/// `out_travel_time` must point to a valid writable `f32`.
-/// If non-null, `out_ray_xyz` must point to at least `num_nodes * 3` writable `f32` elements.
+/// `src_xyz` and `rcv_xyz` must each point to at least 3 aligned readable `f32` elements.
+/// `out_travel_time` must point to a valid aligned writable `f32`.
+/// If non-null, `out_ray_xyz` must point to at least `num_nodes.clamp(8, RAY_DISCRETIZATION) * 3`
+/// aligned writable `f32` elements.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_raytrace_prem_slab(
     src_xyz: *const f32,
@@ -676,19 +754,35 @@ pub unsafe extern "C" fn quakesnail_raytrace_prem_slab(
     num_nodes: i32,
     out_travel_time: *mut f32,
 ) -> i32 {
-    if src_xyz.is_null() || rcv_xyz.is_null() || out_travel_time.is_null() {
+    if !is_aligned_non_null(src_xyz)
+        || !is_aligned_non_null(rcv_xyz)
+        || !is_aligned_non_null(out_travel_time)
+    {
         return -1;
+    }
+    if !out_ray_xyz.is_null() && !is_aligned_non_null(out_ray_xyz) {
+        return -1;
+    }
+    if !slab_dip_deg.is_finite() || !slab_azimuth_deg.is_finite() || num_nodes <= 0 {
+        return -2;
     }
     let src = core::slice::from_raw_parts(src_xyz, 3);
     let rcv = core::slice::from_raw_parts(rcv_xyz, 3);
+    if src.iter().any(|v| !v.is_finite()) || rcv.iter().any(|v| !v.is_finite()) {
+        return -2;
+    }
 
-    let n = num_nodes.max(8).min(RAY_DISCRETIZATION as i32) as usize;
+    let n = num_nodes.clamp(8, RAY_DISCRETIZATION as i32) as usize;
     let mut nodes_buf = [0.0f32; RAY_DISCRETIZATION * 3];
     let mut tt = 0.0f32;
 
     invert::trace_pseudo_bending_prem_slab(
-        src[0], src[1], src[2],
-        rcv[0], rcv[1], rcv[2],
+        src[0],
+        src[1],
+        src[2],
+        rcv[0],
+        rcv[1],
+        rcv[2],
         phase,
         slab_dip_deg,
         slab_azimuth_deg,
@@ -854,5 +948,86 @@ mod tests {
         );
         std::println!("Ray travel time: {:.3} s", travel_time);
         assert!(travel_time > 10.0 && travel_time < 50.0);
+    }
+
+    #[test]
+    fn test_struct_layout_and_alignment_invariants() {
+        assert_eq!(core::mem::align_of::<QuakeSnailArena>(), 64);
+        assert_eq!(core::mem::size_of::<StationSlot>(), 20);
+        assert_eq!(core::mem::size_of::<PickSlot>(), 48);
+        assert_eq!(core::mem::size_of::<ClusterSlot>(), 56);
+        assert_eq!(core::mem::size_of::<StationChannelState>(), 48);
+        assert_eq!(core::mem::size_of::<HypocenterResult>(), 120);
+        assert_eq!(core::mem::size_of::<QuakeSnailArena>() % 64, 0);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(core::mem::size_of::<QuakeSnailArena>(), 1_758_016);
+    }
+
+    #[test]
+    fn test_ffi_null_nan_and_bounds_guards() {
+        unsafe {
+            assert_eq!(
+                quakesnail_register_station(core::ptr::null_mut(), 1, 35.0, 139.0, 0.0),
+                -1
+            );
+            let arena = quakesnail_arena_new();
+            assert!(!arena.is_null());
+            assert_eq!((arena as usize) % 64, 0);
+            assert_eq!(quakesnail_register_station(arena, 1, f32::NAN, 139.0, 0.0), -3);
+            assert_eq!(quakesnail_register_station(arena, 1, 35.0, f32::INFINITY, 0.0), -3);
+            assert_eq!(quakesnail_push_sample(arena, -1, 0.1, 0.02, core::ptr::null_mut()), -2);
+            assert_eq!(
+                quakesnail_raytrace_prem_slab(
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    0,
+                    45.0,
+                    90.0,
+                    core::ptr::null_mut(),
+                    16,
+                    core::ptr::null_mut()
+                ),
+                -1
+            );
+            let bad_src = [f32::NAN, 139.0, 30.0];
+            let ok_rcv = [36.0, 140.0, 0.0];
+            let mut tt = 0.0f32;
+            assert_eq!(
+                quakesnail_raytrace_prem_slab(
+                    bad_src.as_ptr(),
+                    ok_rcv.as_ptr(),
+                    0,
+                    45.0,
+                    90.0,
+                    core::ptr::null_mut(),
+                    16,
+                    &mut tt
+                ),
+                -2
+            );
+            quakesnail_arena_free(arena);
+        }
+    }
+
+    #[test]
+    fn test_simd_dot_and_transcendental_precision() {
+        let a: [f32; 19] = core::array::from_fn(|i| (i as f32) * 0.25 - 2.0);
+        let b: [f32; 19] = core::array::from_fn(|i| ((i as f32) * 0.37).sin());
+        let expected: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+        let got = math::dot_f32(&a, &b);
+        assert!((got - expected).abs() < 1e-5, "dot_f32 mismatch: got={got}, expected={expected}");
+
+        for &x in &[-10.0f32, -1.5, -0.01, 0.0, 0.01, 1.5, 10.0] {
+            let rel = (math::fast_exp(x) - x.exp()).abs() / x.exp().max(1e-30);
+            assert!(rel < 1e-5, "fast_exp({x}) rel err = {rel}");
+        }
+        for &x in &[1e-6f32, 0.25, 1.0, core::f32::consts::E, 100.0, 1e6] {
+            let err = (math::fast_ln(x) - x.ln()).abs();
+            assert!(err < 1e-5, "fast_ln({x}) err = {err}");
+        }
+        for &x in &[-3.0f32, -1.0, 0.0, 0.7, 2.5, 6.0] {
+            assert!((math::fast_sin(x) - x.sin()).abs() < 1e-5);
+            assert!((math::fast_cos(x) - x.cos()).abs() < 1e-5);
+        }
     }
 }

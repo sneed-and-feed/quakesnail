@@ -68,15 +68,15 @@ QuakeSnail replaces the legacy monolithic Java `GlobalQuake` codebase, strictly 
 
 | Architectural Domain | Legacy GlobalQuake (`develop` Java) | QuakeSnail Engine | Impact / Improvement |
 | :--- | :--- | :--- | :--- |
-| **Glitch Resilience** | STA/LTA fires on single-sample glitches (`BetterAnalysis.java`); 1.0-7.5s delayed abort | 3-point Morse gate and 1-sample causal deferral (`pending_impulse` to `glint_rejected`) | **0 false triggers** across 10,000 spikes (vs 64,702 triggered samples) |
-| **Phase Association** | Greedy distance moveout (`ClusterAnalysis.java`); cluster stealing; S-waves spawn false quakes | Bilinear skew-symmetric $\mathfrak{so}(C)$ triad operator with wavefront ring-buffer | **0 phantom S-wave splits**; zero radial energy drift ($0.000\text{e}+00$) |
-| **Hypocenter Inversion** | 78k-point Fibonacci grid search with hardcoded 10.0 km depth fallback clamp | Coarse Fibonacci seed with damped Huber-IRLS and 3D pseudo-bending raytracing | **94.5% lower 3D RMSE**; sub-kilometer focal depth convergence (no 10 km collapse) |
-| **Uncertainty Bounds** | 256-ray radial marching across 4 concentric polygons; repeated depth sweeps | Closed-form analytical covariance matrix $\boldsymbol{\Sigma} = \hat{\sigma}^2 \mathbf{H}^{-1}$ | $O(1)$ analytical ellipsoids; zero ray-marching UI stutter |
-| **Velocity Model** | 1D spherical TauP lookup table; isotropic | 1D PREM + 3D subducting slab (+3.5%) + 3D plume (-3.0%) + $\mathrm{SO}(6)$ Kelvin-Mandel rotor | Subduction zone Wadati-Benioff alignment and cross-spoke `g3vm` bridge |
-| **Municipality Engine** | Linear scan across 43,000 CSV rows (`worldcities.csv`, ~22 ms/query) | Multi-tier 3D unit-sphere KD-tree spatial index (< 0.2 ms/query) | **> 180x faster** spatial lookup latency |
-| **Intensity Reporting** | Unscientific "people felt" counters (`countFelt`, `countStrong`) via population $\arctan$ multipliers | Pure physical ground motion (PGA, PGV, Instrumental MMI, JMA Shindo) | **Strict zero** "people felt" counters anywhere in engine, API, or UI |
-| **Tactical Studio** | Monolithic Java Swing GUI (`GlobalQuakePanel.java`) | Portable zero-install single-file HTML5/WebGL2 3D workstation (> 50 KB) | Zero runtime dependencies; runs in any modern web browser or mobile client |
-| **Runtime Footprint** | Java Heap > 500 MB; periodic GC stop-the-world pauses | Cache-resident `#![no_std]` Rust SIMD static arena (1.66 MB); Python heap < 35 MB | Hard real-time deterministic execution on BCM2712 Cortex-A76 / x86_64 |
+| Glitch Resilience | STA/LTA fires on single-sample glitches (`BetterAnalysis.java`); 1.0-7.5s delayed abort | 3-point Morse gate and 1-sample causal deferral (`pending_impulse` to `glint_rejected`) | 0 false triggers across 10,000 spikes (vs 64,702 triggered samples) |
+| Phase Association | Greedy distance moveout (`ClusterAnalysis.java`); cluster stealing; S-waves spawn false quakes | Bilinear skew-symmetric $\mathfrak{so}(C)$ triad operator with wavefront ring-buffer | 0 phantom S-wave splits; zero radial energy drift ($0.000\text{e}+00$) |
+| Hypocenter Inversion | 78k-point Fibonacci grid search with hardcoded 10.0 km depth fallback clamp | Coarse Fibonacci seed with damped Huber-IRLS and 3D pseudo-bending raytracing | 94.5% lower 3D RMSE; sub-kilometer focal depth convergence (no 10 km collapse) |
+| Uncertainty Bounds | 256-ray radial marching across 4 concentric polygons; repeated depth sweeps | Closed-form analytical covariance matrix $\boldsymbol{\Sigma} = \hat{\sigma}^2 \mathbf{H}^{-1}$ | $O(1)$ analytical ellipsoids; zero ray-marching UI stutter |
+| Velocity Model | 1D spherical TauP lookup table; isotropic | 1D PREM + 3D subducting slab (+3.5%) + 3D plume (-3.0%) + $\mathrm{SO}(6)$ Kelvin-Mandel rotor | Subduction zone Wadati-Benioff alignment and cross-spoke `g3vm` bridge |
+| Municipality Engine | Linear scan across 43,000 CSV rows (`worldcities.csv`, ~22 ms/query) | Multi-tier 3D unit-sphere KD-tree spatial index (< 0.2 ms/query) | > 180x faster spatial lookup latency |
+| Intensity Reporting | Unscientific "people felt" counters (`countFelt`, `countStrong`) via population $\arctan$ multipliers | Pure physical ground motion (PGA, PGV, Instrumental MMI, JMA Shindo) | Strict zero "people felt" counters anywhere in engine, API, or UI |
+| Tactical Studio | Monolithic Java Swing GUI (`GlobalQuakePanel.java`) | Portable zero-install single-file HTML5/WebGL2 3D workstation (> 50 KB) | Zero runtime dependencies; runs in any modern web browser or mobile client |
+| Runtime Footprint | Java Heap > 500 MB; periodic GC stop-the-world pauses | Cache-resident `#![no_std]` Rust SIMD static arena (1,758,016 B / 1.68 MB); Python heap < 35 MB | Deterministic execution; 50M-reference cache simulation against Broadcom BCM2712 geometry (not measured on physical Raspberry Pi 5 hardware) |
 
 ---
 
@@ -273,13 +273,14 @@ All visual audit figures are generated in publication-grade 300 DPI in `results/
 
 ## 6. Hardware & Memory Footprint Envelope
 
-| Metric | Target Limit | Measured Value | Compliance Status |
+| Metric | Target Limit | Measured / Simulated Value | Compliance Status |
 | :--- | :--- | :--- | :--- |
-| **Rust SIMD Arena SRAM** | $\le 2.0\text{ MB}$ (2,097,152 B) | 1,745,552 B (1.66 MB) | Verified (`results/darksnail_atlas_receipts.json`) |
-| **Python Active Heap** | $< 35.0\text{ MB}$ | $\approx 0.31\text{ MB}$ | Verified (`tracemalloc`) |
-| **BCM2712 Alignment** | 32-byte cache line / NEON 128-bit | Static contiguous arena | Verified (`#[repr(C)]`) |
-| **Lean 4 Residuals** | $\le 1.0\times 10^{-7}$ | $\le 3.55\times 10^{-15}$ | Verified (`quakesnail verify-theorems`) |
-| **Spatial Query Latency** | $< 2.0\text{ ms}$ | $\approx 0.12\text{ ms}$ | Verified (180x speedup over 43k scan) |
+| Rust SIMD Arena SRAM | $\le 2.0\text{ MB}$ (2,097,152 B) | 1,758,016 B (1.68 MB, 27,469 64 B lines) | Verified (`quakesnail_get_arena_size_bytes()`, `results/bcm2712_cache_receipts.json`) |
+| Python Active Heap | $< 35.0\text{ MB}$ | $\approx 0.31\text{ MB}$ | Verified (`tracemalloc`) |
+| Cache Line Alignment | 64-byte cache line / Quad-SIMD | Static contiguous `align(64)` arena (`include/quakesnail.h`) | Verified (`#[repr(C, align(64))]`, C11 `_Static_assert`) |
+| BCM2712 Simulated LLd Miss Rate | $\le 0.05994\%$ (0 capacity evictions) | `0.05494%` (27,469 compulsory misses / 50M refs) | Verified via 50M-reference cache simulation against Broadcom BCM2712 geometry (not measured on physical Raspberry Pi 5 hardware) |
+| Lean 4 Residuals | $\le 1.0\times 10^{-7}$ | $\le 3.55\times 10^{-15}$ | Verified (`quakesnail verify-theorems`) |
+| Spatial Query Latency | $< 2.0\text{ ms}$ | $\approx 0.12\text{ ms}$ | Verified (>180x speedup over 43k scan) |
 
 ---
 

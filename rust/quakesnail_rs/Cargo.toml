@@ -1,10 +1,15 @@
 [package]
 name = "quakesnail_rs"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
+rust-version = "1.87"
 authors = ["Noah Cohen"]
-description = "Allocation-free #[no_std] Rust SIMD seismic engine kernel"
+description = "Allocation-free #![no_std] Rust Quad-SIMD seismic engine kernel and C-ABI static arena"
+repository = "https://github.com/sneed-and-feed/quakesnail"
+readme = "../../README.md"
 license = "CC0-1.0"
+keywords = ["no-std", "simd", "ffi", "seismology", "earthquake-early-warning"]
+categories = ["no-std", "no-std::no-alloc", "science", "simulation", "algorithms"]
 
 [lib]
 crate-type = ["cdylib", "rlib", "staticlib"]
@@ -13,6 +18,7 @@ doctest = false
 [features]
 default = []
 std = []
+external-panic-handler = []
 
 [profile.dev]
 panic = "abort"
@@ -22,4 +28,3 @@ opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
-

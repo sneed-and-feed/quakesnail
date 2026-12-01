@@ -129,6 +129,9 @@ pub fn associate_picks_in_arena(
             continue;
         }
 
+        if picks[p_idx].station_idx < 0 {
+            continue;
+        }
         let st_idx = picks[p_idx].station_idx as usize;
         if st_idx >= MAX_STATIONS || stations[st_idx].active == 0 {
             continue;
@@ -213,7 +216,7 @@ pub fn associate_picks_in_arena(
             let mut unassociated: [usize; 8] = [0; 8];
             let mut count_unassoc = 0;
             for (j, pick) in picks.iter().enumerate().take(num_picks.min(MAX_PICKS)) {
-                if pick.active != 0 && pick.phase_type == PHASE_P {
+                if pick.active != 0 && pick.phase_type == PHASE_P && pick.station_idx >= 0 {
                     let s_j = pick.station_idx as usize;
                     if s_j < MAX_STATIONS && stations[s_j].active != 0 {
                         unassociated[count_unassoc] = j;

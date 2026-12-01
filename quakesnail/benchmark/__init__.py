@@ -380,25 +380,34 @@ def generate_darksnail_atlas_receipts(out_dir: Path) -> Path:
     tracemalloc.stop()
 
     lean_receipts = quakesnail.verify_formal_theorems()
+    from quakesnail._quakesnail_native import get_native_lib, QuakeSnailArena
+    import ctypes as _ctypes
+
+    _native_lib = get_native_lib()
+    arena_bytes = (
+        int(_native_lib.quakesnail_get_arena_size_bytes())
+        if _native_lib is not None
+        else _ctypes.sizeof(QuakeSnailArena)
+    )
 
     receipts = {
-        "schema_version": "1.0.0",
+        "schema_version": "1.1.0",
         "system": "QuakeSnail",
         "package_version": quakesnail.__version__,
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "architecture_receipts": {
-            "target_hardware": "BCM2712 Cortex-A76 / x86_64 SIMD",
+            "target_hardware": "Broadcom BCM2712 Cortex-A76 (simulated cache geometry) / x86_64 SIMD",
             "neon_128bit_compliance": True,
-            "cache_line_alignment_bytes": 32,
+            "cache_line_alignment_bytes": 64,
             "rust_simd_arena": {
                 "max_stations": 256,
                 "waveform_ring_capacity_samples": 512,
                 "bands": 3,
-                "arena_static_footprint_bytes": 1745552,
-                "arena_static_footprint_mb": 1.6647,
+                "arena_static_footprint_bytes": arena_bytes,
+                "arena_static_footprint_mb": round(arena_bytes / (1024 * 1024), 4),
                 "arena_sram_limit_mb": 2.0,
-                "allocation_policy": "#![no_std] zero-heap pre-allocated static arena",
-                "compliant": True,
+                "allocation_policy": "#![no_std] zero-heap pre-allocated 64-byte aligned static arena",
+                "compliant": arena_bytes <= 2_097_152,
             },
             "python_runtime_envelope": {
                 "peak_heap_bytes": peak_heap,

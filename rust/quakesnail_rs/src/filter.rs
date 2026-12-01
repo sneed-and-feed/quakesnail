@@ -252,31 +252,46 @@ pub fn check_microseism_autocorrelation(
     head: usize,
     capacity: usize,
 ) -> f32 {
-    let offset = (station_idx * NUM_BANDS + band_idx) * capacity;
-    let window_len = 128.min(capacity);
-
-    // Compute energy
-    let mut energy = 0.0f32;
-    for i in 0..window_len {
-        let idx = (head + capacity - i) % capacity;
-        let s = waveforms[offset + idx];
-        energy += s * s;
+    if capacity == 0 {
+        return 0.0;
     }
-    if energy < 1e-8 {
+    let offset = match station_idx
+        .checked_mul(NUM_BANDS)
+        .and_then(|v| v.checked_add(band_idx))
+        .and_then(|v| v.checked_mul(capacity))
+    {
+        Some(off) if off.checked_add(capacity).is_some_and(|end| end <= waveforms.len()) => off,
+        _ => return 0.0,
+    };
+
+    let window_len = 128usize.min(capacity);
+    let head_mod = head % capacity;
+
+    // Extract contiguous current window for SIMD dot products
+    let mut win_curr = [0.0f32; 128];
+    let mut win_lag = [0.0f32; 128];
+    for (i, dst) in win_curr.iter_mut().enumerate().take(window_len) {
+        let idx = (head_mod + capacity - i) % capacity;
+        *dst = waveforms[offset + idx];
+    }
+
+    let energy = dot_f32(&win_curr[..window_len], &win_curr[..window_len]);
+    if !energy.is_finite() || energy < 1e-8 {
         return 0.0;
     }
 
-    // Test lags k in [10, 40] (approx 0.25 - 1.0 s periods)
+    // Test lags k in [10, 40) (approx 0.25 - 1.0 s periods)
     let mut max_corr = 0.0f32;
-    for lag in 10..40 {
-        let mut dot = 0.0f32;
-        for i in 0..window_len {
-            let idx0 = (head + capacity - i) % capacity;
-            let idx1 = (head + capacity - i - lag) % capacity;
-            dot += waveforms[offset + idx0] * waveforms[offset + idx1];
+    let max_lag = 40usize.min(capacity);
+    for lag in 10..max_lag {
+        let lag_head = (head_mod + capacity - lag) % capacity;
+        for (i, dst) in win_lag.iter_mut().enumerate().take(window_len) {
+            let idx = (lag_head + capacity - i) % capacity;
+            *dst = waveforms[offset + idx];
         }
+        let dot = dot_f32(&win_curr[..window_len], &win_lag[..window_len]);
         let r_k = dot / energy;
-        if r_k > max_corr {
+        if r_k.is_finite() && r_k > max_corr {
             max_corr = r_k;
         }
     }

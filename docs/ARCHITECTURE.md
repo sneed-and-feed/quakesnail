@@ -194,12 +194,12 @@ To avoid reinventing foundational algorithms or incurring unnecessary allocation
    - Pre-allocated cache-resident static memory arena (`TrackerStateArena` $\to$ `QuakeSnailArena`, $< 2.0\text{ MB}$ SRAM).
    - 3-point discrete Morse impulse gating ($\Delta_- v \cdot \Delta_+ v > 0$) combined with 1-sample causal deferral (`pending_impulse` $\to$ `glint_rejected` vs `p_wave_onset`) to reject SeedLink telemetry glitches and packet dropouts before cluster creation.
    - Continuous mass/energy continuity decomposition ($\mathcal H _{\text{clock}} \oplus \mathcal H _{\text{nope}}$) quarantining cyclic stationary microseisms and ocean swell noise.
-   - $\mathfrak{so}(C)$ skew-symmetric bilinear triad operator $B_W(u, v)$ resolving multi-target / multi-wavefront association ties with $0.000\text{e}+00$ spherical radial drift.
+   - Skew-symmetric $\mathfrak{so}(C)$ bilinear triad operator $B_W(u, v)$ resolving multi-target / multi-wavefront association ties with $0.000\text{e}+00$ spherical radial drift.
    - Zero-copy C-ABI `extern "C"` ctypes bridge with runtime fallback and auto-compilation.
 
 2. **`g3vm` (`g3vm v0.6.0 / v0.7.0`)**:
    - 3D minimum-time bent raytracing (Um & Thurber 1987 3-point pseudo-bending) across 1D PREM + 3D subducting slab + 3D thermal mantle plume for phases `P`, `S`, `PmP`, `PcP`, `PKP`, `PKIKP`.
-   - $\text{SO}(6)$ Kelvin-Mandel Voigt stiffness tensor rotors ($M(R) \in \text{SO}(6)$ lifted from bedding dip/azimuth in $\text{SO}(3)$) for exact isometric TTI anisotropic velocity corrections across subducting slab interfaces.
+   - Kelvin-Mandel $\mathrm{SO}(6)$ Voigt stiffness tensor rotors ($M(R) \in \mathrm{SO}(6)$ lifted from bedding dip/azimuth in $\mathrm{SO}(3)$) for exact isometric TTI anisotropic velocity corrections across subducting slab interfaces.
    - Damped Huber-IRLS / Ridge residual minimization for robust hypocenter inversion without heuristic 10 km depth pinning.
    - DarkSnail Double-Difference LET (`BlindG3VM-LET`) decoupling event origin times and station clock drift into $\mathcal H _{\text{clock}}$ while keeping active heap $< 2.0\text{ MB}$.
    - Mode A (oracle) vs. Mode B (zero-leakage blind noise benchmark) evaluation harness.
@@ -345,9 +345,9 @@ const _: () = assert!(core::mem::size_of::<QuakeSnailArena>() <= 2_097_152);
 - `waveforms`: $256 \times 3 \times 512 \times 4\text{ B} = 1,572,864\text{ B}$ ($\approx 1.50\text{ MB}$)
 - `scratch_buffer`: $65,536\text{ B}$ ($64\text{ KB}$)
 - `ray_nodes_xyz`: $49,152\text{ B}$ ($48\text{ KB}$)
-- `channel_states`: $24,576\text{ B}$ ($24\text{ KB}$)
-- All metadata, picks, clusters, stations, rotors: $\approx 15\text{ KB}$
-- **Total Arena Size**: $\approx 1,727,248\text{ B}$ ($1.65\text{ MB}$), strictly beneath the $2,097,152\text{ B}$ ($2.0\text{ MB}$) SRAM boundary.
+- `channel_states`: $36,864\text{ B}$ ($36\text{ KB}$)
+- All metadata, picks, clusters, stations, rotors, slowness, and 64-byte alignment padding: $\approx 33.6\text{ KB}$
+- **Total Arena Size**: Exact compiled 64-bit `sizeof(QuakeSnailArena)` is `1,758,016 B` (`1.68 MB`, `27,469` 64-byte cache lines), strictly beneath the $2,097,152\text{ B}$ ($2.0\text{ MB}$) SRAM boundary, with `0.05494%` LLd miss rate and `0` capacity evictions in a 50M-reference cache simulation against Broadcom BCM2712 geometry (not measured on physical Raspberry Pi 5 hardware).
 
 ---
 
@@ -410,8 +410,7 @@ Because $v_{t+1}$ is unavailable at time $t$, causal evaluation requires a 1-sam
 \delta_t = |v_t - v_{t-1}|
 ```
 
-   If $\delta_t > \gamma_{\text{spike}} \cdot \sigma_v$
-   (where $\gamma_{\text{spike}} \ge 4.0$):
+   If $\delta_t > \gamma_{\text{spike}} \cdot \sigma_v, \quad \gamma_{\text{spike}} \ge 4.0$:
    - Set channel state: `gate_state = CLASSIFICATION_PENDING_IMPULSE`.
    - Store $v_t$ in `pending_val`.
    - **Do not** create a pick or trigger cluster creation at sample $t$. Hold nominal tracking.
@@ -423,13 +422,9 @@ Because $v_{t+1}$ is unavailable at time $t$, causal evaluation requires a 1-sam
 ```
 
    - **Case A: Isolated Glint (`GLINT_REJECTED`)**:
-     If $|v_{t+1} - v_{t-1}| \le \epsilon_{\text{base}}$
-     and $I_{\text{Morse}} > 0$:
-     The spike at sample $t$ was an isolated single-sample packet glitch. Discard `pending_val`, set `gate_state = CLASSIFICATION_NOMINAL`, and report `CLASSIFICATION_GLINT_REJECTED`. `0` false picks generated.
+     If $(\lvert v_{t+1} - v_{t-1} \rvert \le \epsilon_{\text{base}} \land I_{\text{Morse}} > 0)$, the spike at sample $t$ was an isolated single-sample packet glitch. Discard `pending_val`, set `gate_state = CLASSIFICATION_NOMINAL`, and report `CLASSIFICATION_GLINT_REJECTED`. `0` false picks generated.
    - **Case B: True Seismic Onset (`P_WAVE_ONSET`)**:
-     If $|v_{t+1} - v_t| \le \epsilon_{\text{step}}$ (high sustained energy)
-     and $|v_{t+1} - v_{t-1}| > \gamma_{\text{spike}} \cdot \sigma_v$:
-     The arrival represents a genuine impulsive wavefront onset. Set `gate_state = CLASSIFICATION_NOMINAL`, report `CLASSIFICATION_P_WAVE_ONSET`, and emit a validated pick with arrival time $t_0 = t$.
+     If $(\lvert v_{t+1} - v_t \rvert \le \epsilon_{\text{step}} \land \lvert v_{t+1} - v_{t-1} \rvert > \gamma_{\text{spike}} \cdot \sigma_v)$ (high sustained energy), the arrival represents a genuine impulsive wavefront onset. Set `gate_state = CLASSIFICATION_NOMINAL`, report `CLASSIFICATION_P_WAVE_ONSET`, and emit a validated pick at arrival sample $t$.
 
 ---
 
@@ -447,8 +442,13 @@ v_{t+1}(s) \approx v_{t-k}(s)
 R_k(s) = \frac{\sum_{\tau=0}^{K} v_{t-\tau}(s) v_{t-\tau-k}(s)}{\sum_{\tau=0}^K v_{t-\tau}^2(s) + \epsilon}
 ```
 
-If $\max_{k \in [k_{\min}, k_{\max}]} R_k(s) > 0.85$ and trade-off dissipation is zero,
-station $s$ is flagged in `clock_mask` ($\mathcal H _{\text{clock}}$) as contaminated by standing microseisms. Its $\text{STA}/\text{LTA}$ pick threshold is dynamically elevated by factor $\Phi^{-1}(\Delta t)$, preventing stationary microseisms from triggering spurious earthquakes.
+If the peak autocorrelation satisfies:
+
+```math
+\max_{k \in [k_{\min}, k_{\max}]} R_k(s) > 0.85
+```
+
+and trade-off dissipation is zero, station $s$ is flagged in `clock_mask` ($\mathcal H_{\text{clock}}$) as contaminated by standing microseisms. Its $\text{STA}/\text{LTA}$ pick threshold is dynamically elevated by factor $\Phi^{-1}(\Delta t)$, preventing stationary microseisms from triggering spurious earthquakes.
 
 ---
 
@@ -523,11 +523,13 @@ pub unsafe extern "C" fn quakesnail_invert_hypocenter_huber(
 
 ### 3.1 1D Radial Preliminary Reference Earth Model (PREM)
 
-For global raytracing, radial distance $r \in [0, R_E]$
-(with $R_E = 6371.0\text{ km}$)
-is normalized by $x = r / R_E$.
-Background compressional slowness $u(r) = 1 / V_p(r)$
-and shear slowness $u_s(r) = 1 / V_s(r)$ follow the Dziewonski & Anderson (1981) PREM polynomial specifications:
+For global raytracing, radial distance $r$ is normalized by Earth radius:
+
+```math
+r \in [0, R_E], \quad R_E = 6371.0\text{ km}, \quad x = \frac{r}{R_E}, \quad u_p(r) = \frac{1}{V_p(r)}, \quad u_s(r) = \frac{1}{V_s(r)}
+```
+
+Background compressional and shear slownesses follow the Dziewonski & Anderson (1981) PREM polynomial specifications:
 
 ```python
 # quakesnail/raytrace.py
@@ -564,14 +566,18 @@ The 3D velocity field is:
 V_p(\mathbf x) = V_{p,\text{PREM}}(\|\mathbf x\|) \cdot \bigl(1 + \delta_{\text{slab}}(\mathbf x) + \delta_{\text{plume}}(\mathbf x)\bigr)
 ```
 
-1. **Cold Subducting Slab** ($\Delta V_p / V_p \approx +3.5\%$):
-   Defined as a tilted tabular plane with normal $\hat{\mathbf n} _{\text{slab}} = (\sin\theta\cos\phi, \sin\theta\sin\phi, \cos\theta)$ dipping at angle $\theta$ along azimuth $\phi$:
+1. **Cold Subducting Slab** (`+3.5%` compressional anomaly):
+   Defined as a tilted tabular plane with unit normal dipping at angle $\theta$ along azimuth $\phi$:
+
+```math
+\hat{\mathbf n} _{\text{slab}} = (\sin\theta\cos\phi, \sin\theta\sin\phi, \cos\theta)
+```
 
 ```math
 \delta_{\text{slab}}(\mathbf x) = +0.035 \cdot \exp\left(-\frac{\text{dist}(\mathbf x, \text{SlabPlane})^2}{2 \sigma_{\text{slab}}^2}\right) \cdot \mathbb I(z \le z_{\max})
 ```
 
-2. **Deep Thermal Mantle Plume** ($\Delta V_p / V_p \approx -3.0\%$):
+2. **Deep Thermal Mantle Plume** (`-3.0%` compressional anomaly):
    Rising vertically from the Core-Mantle Boundary ($r_{\text{CMB}} = 3480\text{ km}$) to the upper mantle:
 
 ```math
@@ -582,10 +588,13 @@ V_p(\mathbf x) = V_{p,\text{PREM}}(\|\mathbf x\|) \cdot \bigl(1 + \delta_{\text{
 
 ### 3.3 3-Point Minimum-Time Pseudo-Bending Raytracer (Um & Thurber)
 
-Let a 3D ray path connecting hypocenter $\mathbf x _S$
-to station $\mathbf x _R$
-be discretized into $N$ points $\{\mathbf x _0 = \mathbf x _S, \mathbf x _1, \dots, \mathbf x _{N-1} = \mathbf x _R\}$.
-For each three consecutive points $(\mathbf x _{k-1}, \mathbf x _k, \mathbf x _{k+1})$, let the chord length be:
+Let a 3D ray path connecting hypocenter to station be discretized into $N$ points:
+
+```math
+\lbrace \mathbf x_0 = \mathbf x_S, \mathbf x_1, \dots, \mathbf x_{N-1} = \mathbf x_R \rbrace
+```
+
+For each three consecutive points $(\mathbf x_{k-1}, \mathbf x_k, \mathbf x_{k+1})$, let the chord length be:
 
 ```math
 L = \|\mathbf x _{k+1} - \mathbf x _{k-1}\|
@@ -682,8 +691,11 @@ Given parameter vector $\mathbf m = (x, y, z, t_0)^T$, the linearized system is:
 G \Delta \mathbf m = \mathbf r
 ```
 
-where $G_{j, 1:3} = \nabla_{\mathbf x} T_{\text{calc}}(\mathbf m, \mathbf s _j) = \frac{\hat{\mathbf t} _{\text{hypo}, j}}{V(\mathbf x _{\text{hypo}})}$
-and $G_{j, 4} = 1$.
+where the Jacobian rows are:
+
+```math
+G_{j, 1:3} = \nabla_{\mathbf x} T_{\text{calc}}(\mathbf m, \mathbf s_j) = \frac{\hat{\mathbf t} _{\text{hypo}, j}}{V(\mathbf x_{\text{hypo}})}, \quad G_{j, 4} = 1
+```
 
 To prevent outlier picks (e.g. late scattered arrivals or undetected secondary S-wave noise) from corrupting the hypocenter, weights are assigned via Huber loss:
 
@@ -729,13 +741,21 @@ satisfy:
 G_{\text{hypo}} \Delta \mathbf m + G_{\text{velo}} \delta\mathbf u = \mathbf r
 ```
 
-1. **Clock Subspace Projection** ($\mathcal H _{\text{clock}}$):
-   Relative origin-time shifts $(\Delta t_{0, i} - \Delta t_{0, j})$
-   and station clock drifts project into $\mathcal H _{\text{clock}}$.
+1. **Clock Subspace Projection**:
+   Relative origin-time shifts and station clock drifts project into the clock subspace:
+
+```math
+(\Delta t_{0, i} - \Delta t_{0, j}) \in \mathcal H_{\text{clock}}
+```
+
 2. **Skew-Symmetric** $\mathfrak{so}(C)$ **Triad Tie-Breaking**:
-   Trade-offs between vertical focal depth $\Delta z_i$ and regional mantle velocity slowness $\delta u(z)$
-   are resolved via $B_W(u, v) \in \mathfrak{so}(C)$
-   with tangent orthogonality $\langle v, B_W(u, v) \rangle = 0$, guaranteeing zero spurious energy growth ($0.000\text{e}+00$ radial drift).
+   Trade-offs between vertical focal depth and regional mantle velocity slowness $\delta u(z)$ are resolved via the skew-symmetric operator:
+
+```math
+B_W(u, v) \in \mathfrak{so}(C), \quad \langle v, B_W(u, v) \rangle = 0
+```
+
+   guaranteeing zero spurious energy growth ($0.000\text{e}+00$ radial drift).
 3. **Active Heap Constraint** ($< 2.0\text{ MB}$):
    Ray Jacobians are evaluated via streaming ray-pair iterators without storing dense $N_{\text{pairs}} \times N_{\text{vox}}$ matrices.
 
@@ -752,12 +772,9 @@ The greedy `stealEvents()` routine re-evaluates detected picks against all exist
 
 ### 4.2 Triad Wavefront Disentanglement Formulation
 
-Let $\mathcal W = \{w_1, \dots, w_M\}$ be candidate expanding wavefronts (hypotheses)
-and $\mathcal P = \{p_1, \dots, p_N\}$ detected unassociated picks.
+Let $\mathcal W = \lbrace w_1, \dots, w_M \rbrace, \; \mathcal P = \lbrace p_1, \dots, p_N \rbrace$ denote candidate expanding wavefront hypotheses and detected unassociated picks, respectively.
 
-For each pick $p_j$
-at station $s_k$
-with arrival time $t_j$:
+For each pick $(p_j, s_k, t_j)$ (pick, station, arrival time):
 1. **Theoretical Phase Residual**:
 
 ```math
@@ -768,12 +785,10 @@ with arrival time $t_j$:
 2. **Phase Priority Weighting**:
    Because P-waves travel fastest ($V_p \approx 1.73 V_s$), an arrival compatible with an existing cluster's S-wave travel time must have a strong polarization and transverse component.
 3. **Skew-Symmetric** $\mathfrak{so}(C)$ **Bilinear Triad Tie-Breaker**:
-   When a pick $p_j$ has ambiguous affinity between two competing clusters
-   $(c_1, c_2)$
-   with $\ell_{\text{sym}}(c_1) \approx \ell_{\text{sym}}(c_2)$, the priority margin is resolved by the skew-symmetric operator:
+   When a pick has ambiguous affinity between two competing clusters $(c_1, c_2)$ with tied symmetric logits:
 
 ```math
-\ell_{\text{post}}(c_1) - \ell_{\text{post}}(c_2) = 2 \beta \alpha \bigl(W(i_0, c_2, c_1) - W(i_0, c_1, c_2)\bigr)
+\ell_{\text{sym}}(c_1) \approx \ell_{\text{sym}}(c_2), \quad \ell_{\text{post}}(c_1) - \ell_{\text{post}}(c_2) = 2 \beta \alpha \bigl(W(i_0, c_2, c_1) - W(i_0, c_1, c_2)\bigr)
 ```
 
    where $W$ encodes wavefront maturity (number of verified P-picks and cluster age).
@@ -829,8 +844,7 @@ Given an earthquake $(\text{lat}, \text{lon}, M)$:
 \log_{10}(\text{PGA}) = c_1 + c_2 M - c_3 \log_{10}\sqrt{R_{\text{hypo}}^2 + h_0^2} + \delta_{\text{slab}}
 ```
 
-   where $R_{\text{hypo}} = \sqrt{\Delta^2 + z^2}$ is hypocentral distance in km,
-   and $\delta_{\text{slab}}$ is the TTI stiffness amplification factor along the ray propagation azimuth.
+   where $R_{\text{hypo}} = \sqrt{\Delta^2 + z^2}$ is hypocentral distance in km, and the slab term accounts for TTI stiffness amplification along the ray propagation azimuth.
 2. **Intensity Scales**:
    - **Modified Mercalli Intensity (MMI)**:
 
