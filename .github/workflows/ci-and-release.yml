@@ -91,6 +91,41 @@ jobs:
           gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c rust/quakesnail_rs/include/quakesnail.h
           g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -fsyntax-only -x c++ rust/quakesnail_rs/include/quakesnail.h
 
+  rust-miri-and-pbt:
+    name: Rust Tier 1 Verification (Miri 0-UB & PBT Invariants)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust Nightly Toolchain with Miri
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+
+      - name: Cache Cargo Artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust/quakesnail_rs -> target"
+          prefix-key: "v1-miri"
+
+      - name: Ensure Miri Component & Sysroot
+        run: |
+          rustup +nightly component add miri rust-src
+          cargo +nightly miri setup
+
+      - name: Run Property-Based Invariant Suite (Debug)
+        run: |
+          cargo +nightly test --manifest-path rust/quakesnail_rs/Cargo.toml --test pbt_invariants --verbose
+
+      - name: Run Miri Undefined Behavior Audit (Lib Unit Tests)
+        run: |
+          cargo +nightly miri test --manifest-path rust/quakesnail_rs/Cargo.toml --lib --verbose
+
+      - name: Run Miri Undefined Behavior Audit (PBT Invariants)
+        run: |
+          cargo +nightly miri test --manifest-path rust/quakesnail_rs/Cargo.toml --test pbt_invariants --verbose
+
   bcm2712-cache-verification:
     name: Broadcom BCM2712 Cache Simulation & Symbol Audit
     runs-on: ubuntu-latest
