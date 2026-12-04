@@ -20,6 +20,10 @@ default = []
 std = []
 external-panic-handler = []
 
+[dev-dependencies]
+quakesnail_rs = { path = ".", features = ["std"] }
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+
 [profile.dev]
 panic = "abort"
 

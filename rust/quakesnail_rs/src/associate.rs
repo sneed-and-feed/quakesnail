@@ -1,7 +1,7 @@
 //! Deterministic so(C) skew-symmetric triad tie-breaking and ring-buffer wavefront association
 //! across P, S, PKP, and PKIKP phases with 0.000e+00 spherical radial drift.
 
-#![allow(dead_code)]
+#![forbid(unsafe_code)]
 
 use crate::{
     ClusterSlot, PickSlot, CASCADE_DIM, MAX_CLUSTERS, MAX_PICKS, MAX_STATIONS, PHASE_P,
@@ -232,8 +232,8 @@ pub fn associate_picks_in_arena(
             if count_unassoc >= 4 && *num_clusters < MAX_CLUSTERS {
                 let mut sum_lat = 0.0f32;
                 let mut sum_lon = 0.0f32;
-                for i in 0..count_unassoc {
-                    let s_idx = picks[unassociated[i]].station_idx as usize;
+                for &u_idx in &unassociated[..count_unassoc] {
+                    let s_idx = picks[u_idx].station_idx as usize;
                     sum_lat += stations[s_idx].lat_deg;
                     sum_lon += stations[s_idx].lon_deg;
                 }

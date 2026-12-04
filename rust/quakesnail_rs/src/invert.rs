@@ -2,7 +2,7 @@
 //! 3D pseudo-bending raytracing across PREM + slab + plume, SO(6) Kelvin-Mandel stiffness rotors,
 //! and analytical 4x4 covariance matrix without 10 km depth collapse.
 
-#![allow(dead_code)]
+#![forbid(unsafe_code)]
 
 use crate::associate::haversine_distance_km;
 use crate::math::*;
@@ -406,7 +406,7 @@ pub fn invert_4x4_sym(a: &[f32; 16], out_inv: &mut [f32; 16]) -> bool {
                 pivot_row = r;
             }
         }
-        if max_val < 1e-12 {
+        if !max_val.is_finite() || max_val < 1e-12 {
             return false;
         }
         if pivot_row != p {
@@ -432,7 +432,11 @@ pub fn invert_4x4_sym(a: &[f32; 16], out_inv: &mut [f32; 16]) -> bool {
 
     for r in 0..4 {
         for c in 0..4 {
-            out_inv[r * 4 + c] = mat[r * 8 + 4 + c];
+            let v = mat[r * 8 + 4 + c];
+            if !v.is_finite() {
+                return false;
+            }
+            out_inv[r * 4 + c] = v;
         }
     }
     true
@@ -474,8 +478,8 @@ pub fn invert_cluster_hypocenter(
     // Generate 64 candidate seeds around initial station centroid
     let mut sum_lat = 0.0f32;
     let mut sum_lon = 0.0f32;
-    for i in 0..n_cpicks {
-        let s_idx = picks[cluster_picks[i]].station_idx as usize;
+    for &p_idx in &cluster_picks[..n_cpicks] {
+        let s_idx = picks[p_idx].station_idx as usize;
         sum_lat += stations[s_idx].lat_deg;
         sum_lon += stations[s_idx].lon_deg;
     }
@@ -484,8 +488,8 @@ pub fn invert_cluster_hypocenter(
 
     let mut max_st_dist_deg = 0.0f32;
     let cos_lat = fast_cos(cent_lat * DEG_TO_RAD).abs().max(0.1);
-    for i in 0..n_cpicks {
-        let s_idx = picks[cluster_picks[i]].station_idx as usize;
+    for &p_idx in &cluster_picks[..n_cpicks] {
+        let s_idx = picks[p_idx].station_idx as usize;
         let dlat = stations[s_idx].lat_deg - cent_lat;
         let dlon = (stations[s_idx].lon_deg - cent_lon) * cos_lat;
         let dist_deg = fast_sqrt(dlat * dlat + dlon * dlon);
@@ -513,8 +517,8 @@ pub fn invert_cluster_hypocenter(
         for &d_cand in &test_depths {
             // Origin time estimated from median residual
             let mut residuals: [f32; 32] = [0.0; 32];
-            for i in 0..n_cpicks {
-                let p = &picks[cluster_picks[i]];
+            for (res_dst, &p_idx) in residuals.iter_mut().zip(&cluster_picks[..n_cpicks]) {
+                let p = &picks[p_idx];
                 let s_idx = p.station_idx as usize;
                 let dist = haversine_distance_km(
                     lat_cand,
@@ -524,7 +528,7 @@ pub fn invert_cluster_hypocenter(
                 );
                 let (tp, ts, _) = crate::associate::approx_phase_travel_times(dist, d_cand);
                 let tt = if p.phase_type == 1 { ts } else { tp };
-                residuals[i] = (p.arrival_time_s - tt as f64) as f32;
+                *res_dst = (p.arrival_time_s - tt as f64) as f32;
             }
 
             // Simple median approximation
@@ -537,8 +541,8 @@ pub fn invert_cluster_hypocenter(
             // Compute Huber cost
             let mut cost = 0.0f32;
             let delta = 2.0f32;
-            for i in 0..n_cpicks {
-                let p = &picks[cluster_picks[i]];
+            for &p_idx in &cluster_picks[..n_cpicks] {
+                let p = &picks[p_idx];
                 let s_idx = p.station_idx as usize;
                 let dist = haversine_distance_km(
                     lat_cand,
@@ -585,8 +589,8 @@ pub fn invert_cluster_hypocenter(
 
         let delta_huber = 1.5f32;
 
-        for i in 0..n_cpicks {
-            let p = &picks[cluster_picks[i]];
+        for &p_idx in &cluster_picks[..n_cpicks] {
+            let p = &picks[p_idx];
             let s_idx = p.station_idx as usize;
 
             let st_lat = stations[s_idx].lat_deg;
@@ -691,8 +695,8 @@ pub fn invert_cluster_hypocenter(
     let mut sum_amp2 = 0.0f32;
     let mut dist_med = 0.0f32;
 
-    for i in 0..n_cpicks {
-        let p = &picks[cluster_picks[i]];
+    for &p_idx in &cluster_picks[..n_cpicks] {
+        let p = &picks[p_idx];
         let s_idx = p.station_idx as usize;
         let d = haversine_distance_km(cur_lat, cur_lon, stations[s_idx].lat_deg, stations[s_idx].lon_deg);
         dist_med += d;

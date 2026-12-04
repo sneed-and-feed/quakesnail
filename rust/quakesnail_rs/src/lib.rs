@@ -1,6 +1,15 @@
-//! quakesnail_rs: Allocation-free #[no_std] Rust SIMD seismic engine kernel.
+//! quakesnail_rs: Allocation-free `#[no_std]` Rust SIMD seismic engine kernel.
 //!
-//! Grounded in peer-reviewed literature and machine-checked formalization (OcclusionTriad.lean):
+//! Architecture (Tier 1 Safe Core / Thin FFI Shell):
+//! - `safe_core`, `filter`, `associate`, `invert`, `math`: `#![forbid(unsafe_code)]`
+//!   pure computational and state-machine kernels operating on safe slices/references.
+//! - `simd`: isolated Quad-SIMD leaf helpers gated on compile-time `target_feature`
+//!   flags (`avx2` + `fma`, `sse2`, `neon`, `simd128`) with portable scalar fallbacks.
+//! - `lib`: thin `extern "C"` FFI shell enforcing null, alignment (`is_aligned()`),
+//!   bounds/overflow (`checked_mul`), and pointer non-overlap guards before delegating
+//!   to `safe_core`.
+//!
+//! Grounded in peer-reviewed literature and machine-checked formalization (`OcclusionTriad.lean`):
 //! 1. Multi-band biquads (2-5 Hz, 0.4-5 Hz, 0.01-5 Hz) with Direct Form II Transposed.
 //! 2. Beltrami exterior-curl spike preservation.
 //! 3. 3-point discrete Morse impulse gating (Delta_- v * Delta_+ v > 0).
@@ -13,7 +22,6 @@
 //! 10. Cache-resident flat static arena strictly <= 2_097_152 bytes (< 2.0 MB SRAM limit).
 
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
-#![allow(dead_code)]
 
 #[cfg(all(
     not(feature = "std"),
@@ -61,22 +69,25 @@ extern "C" {}
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
+use core::cell::UnsafeCell;
+
 pub mod associate;
 pub mod filter;
 pub mod invert;
 pub mod math;
+pub mod safe_core;
+mod simd;
 
 pub use math::*;
-
 
 // --- Constants ---
 pub const MAX_STATIONS: usize = 256;
 pub const WAVEFORM_RING_CAPACITY: usize = 512; // 512 samples per band (~10-25 s @ 20-50 Hz)
-pub const NUM_BANDS: usize = 3;                // Band 0: 2-5Hz, Band 1: 0.4-5Hz, Band 2: 0.01-5Hz
+pub const NUM_BANDS: usize = 3; // Band 0: 2-5Hz, Band 1: 0.4-5Hz, Band 2: 0.01-5Hz
 pub const MAX_PICKS: usize = 128;
 pub const MAX_CLUSTERS: usize = 16;
 pub const MAX_RAYS: usize = 64;
-pub const RAY_DISCRETIZATION: usize = 64;      // 64 nodes per 3D bent ray
+pub const RAY_DISCRETIZATION: usize = 64; // 64 nodes per 3D bent ray
 pub const CASCADE_DIM: usize = 8;
 
 pub const CLASSIFICATION_NOMINAL: i32 = 0;
@@ -91,6 +102,8 @@ pub const PHASE_PKP: i32 = 2;
 pub const PHASE_PKIKP: i32 = 3;
 pub const PHASE_PMP: i32 = 4;
 pub const PHASE_PCP: i32 = 5;
+
+const W_REC_LEN: usize = CASCADE_DIM * CASCADE_DIM * CASCADE_DIM;
 
 // --- C-ABI Data Structures ---
 
@@ -270,8 +283,20 @@ impl StationChannelState {
     };
 }
 
-// Static Footprint Verification (< 2.0 MB SRAM limit)
-const _: () = assert!(core::mem::size_of::<QuakeSnailArena>() <= 2_097_152);
+// Compile-time C-ABI layout & SRAM footprint verification (matches include/quakesnail.h)
+const _: () = {
+    assert!(core::mem::size_of::<StationSlot>() == 20);
+    assert!(core::mem::size_of::<PickSlot>() == 48);
+    assert!(core::mem::size_of::<ClusterSlot>() == 56);
+    assert!(core::mem::size_of::<StationChannelState>() == 48);
+    assert!(core::mem::size_of::<HypocenterResult>() == 120);
+    assert!(core::mem::align_of::<QuakeSnailArena>() == 64);
+    assert!(core::mem::size_of::<QuakeSnailArena>() <= 2_097_152);
+    assert!(core::mem::size_of::<QuakeSnailArena>().is_multiple_of(64));
+};
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::size_of::<QuakeSnailArena>() == 1_758_016);
 
 impl QuakeSnailArena {
     pub const fn new() -> Self {
@@ -295,6 +320,24 @@ impl QuakeSnailArena {
             scratch_buffer: [0u8; 65536],
         }
     }
+
+    pub fn reset(&mut self) {
+        self.num_stations = 0;
+        self.num_picks = 0;
+        self.num_clusters = 0;
+        for s in 0..MAX_STATIONS {
+            self.stations[s] = StationSlot::EMPTY;
+            self.ring_heads[s] = 0;
+            self.clock_mask[s] = 0;
+            self.nope_mask[s] = 1;
+            self.channel_states[s].fill(StationChannelState::EMPTY);
+        }
+        self.picks.fill(PickSlot::EMPTY);
+        self.clusters.fill(ClusterSlot::EMPTY);
+        self.travel_times.fill(0.0);
+        self.triad_tensor.fill(0.0);
+        self.rotor_so6.fill(0.0);
+    }
 }
 
 impl Default for QuakeSnailArena {
@@ -303,28 +346,48 @@ impl Default for QuakeSnailArena {
     }
 }
 
-static mut GLOBAL_ARENA: QuakeSnailArena = QuakeSnailArena::new();
+#[repr(C, align(64))]
+struct SyncArena(UnsafeCell<QuakeSnailArena>);
 
-impl QuakeSnailArena {
-    pub fn reset(&mut self) {
-        self.num_stations = 0;
-        self.num_picks = 0;
-        self.num_clusters = 0;
-        for s in 0..MAX_STATIONS {
-            self.stations[s] = StationSlot::default();
-            self.ring_heads[s] = 0;
-            self.clock_mask[s] = 0;
-            self.nope_mask[s] = 1;
-            self.channel_states[s].fill(StationChannelState::default());
-        }
-        self.picks.fill(PickSlot::default());
-        self.clusters.fill(ClusterSlot::default());
+// SAFETY: C-ABI callers serialize exclusive access to the process-global arena as documented
+// on `quakesnail_arena_new` / `quakesnail_arena_free`.
+unsafe impl Sync for SyncArena {}
+
+static GLOBAL_ARENA: SyncArena = SyncArena(UnsafeCell::new(QuakeSnailArena::new()));
+
+// --- Defensive FFI Pointer, Alignment, Bounds & Aliasing Guards ---
+
+#[inline(always)]
+fn is_aligned_non_null<T>(ptr: *const T) -> bool {
+    !ptr.is_null() && ptr.is_aligned()
+}
+
+#[inline(always)]
+fn checked_byte_len<T>(count: usize) -> Option<usize> {
+    let bytes = count.checked_mul(core::mem::size_of::<T>())?;
+    if bytes <= isize::MAX as usize {
+        Some(bytes)
+    } else {
+        None
     }
 }
 
 #[inline(always)]
-fn is_aligned_non_null<T>(ptr: *const T) -> bool {
-    !ptr.is_null() && (ptr as usize).is_multiple_of(core::mem::align_of::<T>())
+fn ranges_overlap(a_ptr: *const u8, a_len: usize, b_ptr: *const u8, b_len: usize) -> bool {
+    if a_len == 0 || b_len == 0 {
+        return false;
+    }
+    let a_start = a_ptr as usize;
+    let b_start = b_ptr as usize;
+    let a_end = match a_start.checked_add(a_len) {
+        Some(end) => end,
+        None => return true,
+    };
+    let b_end = match b_start.checked_add(b_len) {
+        Some(end) => end,
+        None => return true,
+    };
+    a_start < b_end && b_start < a_end
 }
 
 #[inline(always)]
@@ -335,7 +398,7 @@ unsafe fn arena_as_mut<'a>(arena: *mut QuakeSnailArena) -> Option<&'a mut QuakeS
     Some(&mut *arena)
 }
 
-// --- C-ABI Extern "C" Interface ---
+// --- C-ABI Extern "C" Interface (12 exported symbols) ---
 
 /// Returns a pointer to the static pre-allocated 64-byte aligned `QuakeSnailArena` (< 2.0 MB SRAM)
 /// with 0 dynamic heap allocations.
@@ -345,7 +408,7 @@ unsafe fn arena_as_mut<'a>(arena: *mut QuakeSnailArena) -> Option<&'a mut QuakeS
 /// returned pointer to `quakesnail_arena_free` when finished.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_arena_new() -> *mut QuakeSnailArena {
-    let ptr = &raw mut GLOBAL_ARENA;
+    let ptr = GLOBAL_ARENA.0.get();
     (*ptr).reset();
     ptr
 }
@@ -356,7 +419,7 @@ pub unsafe extern "C" fn quakesnail_arena_new() -> *mut QuakeSnailArena {
 /// If non-null, `arena` must be a valid pointer obtained from `quakesnail_arena_new`.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_arena_free(arena: *mut QuakeSnailArena) {
-    if !arena.is_null() && arena == &raw mut GLOBAL_ARENA {
+    if !arena.is_null() && arena == GLOBAL_ARENA.0.get() {
         (*arena).reset();
     }
 }
@@ -397,33 +460,15 @@ pub unsafe extern "C" fn quakesnail_register_station(
         Some(ptr) => ptr,
         None => return -1,
     };
-    if !lat_deg.is_finite() || !lon_deg.is_finite() || !alt_m.is_finite() {
-        return -3;
-    }
-    if a.num_stations >= MAX_STATIONS {
-        return -2;
-    }
-    let idx = a.num_stations;
-    a.stations[idx] = StationSlot {
-        station_id,
-        lat_deg,
-        lon_deg,
-        alt_m,
-        active: 1,
-    };
-    for st in &mut a.channel_states[idx] {
-        st.sample_rate_hz = 50.0;
-        st.noise_var = 1.0;
-    }
-    a.num_stations += 1;
-    idx as i32
+    safe_core::register_station(a, station_id, lat_deg, lon_deg, alt_m)
 }
 
 /// Pushes a single raw sample to the station ring buffer and updates channel state.
 ///
 /// # Safety
 /// `arena` must be a valid, 64-byte aligned, non-null pointer to an initialized `QuakeSnailArena`.
-/// `out_pick`, if non-null, must point to valid, aligned, writable memory for a `PickSlot`.
+/// `out_pick`, if non-null, must point to valid, aligned, writable memory for a `PickSlot`
+/// that does not overlap `arena`.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_push_sample(
     arena: *mut QuakeSnailArena,
@@ -432,102 +477,35 @@ pub unsafe extern "C" fn quakesnail_push_sample(
     dt: f32,
     out_pick: *mut PickSlot,
 ) -> i32 {
-    let a = match arena_as_mut(arena) {
-        Some(ptr) => ptr,
-        None => return -1,
-    };
-    if station_idx < 0 {
-        return -2;
-    }
-    let s_idx = station_idx as usize;
-    if s_idx >= a.num_stations || s_idx >= MAX_STATIONS {
-        return -2;
-    }
-    if !out_pick.is_null() && !is_aligned_non_null(out_pick) {
+    if !is_aligned_non_null(arena) {
         return -1;
     }
-
-    let fs = if dt.is_finite() && dt > 0.0 {
-        (1.0 / dt).clamp(1.0, 1000.0)
+    if !out_pick.is_null()
+        && (!is_aligned_non_null(out_pick)
+            || ranges_overlap(
+                arena as *const u8,
+                core::mem::size_of::<QuakeSnailArena>(),
+                out_pick as *const u8,
+                core::mem::size_of::<PickSlot>(),
+            ))
+    {
+        return -1;
+    }
+    let a = &mut *arena;
+    let out_opt = if out_pick.is_null() {
+        None
     } else {
-        50.0
+        Some(&mut *out_pick)
     };
-    let head = a.ring_heads[s_idx] % WAVEFORM_RING_CAPACITY;
-    let is_quar = a.clock_mask[s_idx] != 0;
-
-    let mut emitted_class = CLASSIFICATION_NOMINAL;
-
-    for band in 0..NUM_BANDS {
-        let coeffs = filter::get_default_band_coeffs(band, fs);
-        let event = filter::process_channel_sample(
-            raw_sample,
-            &coeffs,
-            &mut a.channel_states[s_idx][band],
-            is_quar,
-        );
-
-        let buf_offset = (s_idx * NUM_BANDS + band) * WAVEFORM_RING_CAPACITY;
-        a.waveforms[buf_offset + head] = event.sample_val;
-
-        if event.classification == CLASSIFICATION_P_WAVE_ONSET && band == 0 {
-            emitted_class = CLASSIFICATION_P_WAVE_ONSET;
-            if a.num_picks < MAX_PICKS {
-                let p_idx = a.num_picks;
-                let pick = PickSlot {
-                    pick_id: (p_idx + 1) as i32,
-                    station_idx,
-                    phase_type: PHASE_P,
-                    arrival_time_s: 0.0,
-                    snr: event.snr,
-                    amplitude_m: event.amplitude,
-                    period_s: event.period_s,
-                    classification: CLASSIFICATION_P_WAVE_ONSET,
-                    active: 1,
-                    _pad: 0,
-                };
-                a.picks[p_idx] = pick;
-                a.num_picks += 1;
-                if !out_pick.is_null() {
-                    *out_pick = pick;
-                }
-            }
-        } else if event.classification == CLASSIFICATION_GLINT_REJECTED && band == 0 {
-            emitted_class = CLASSIFICATION_GLINT_REJECTED;
-        } else if event.classification == CLASSIFICATION_PENDING_IMPULSE
-            && emitted_class == CLASSIFICATION_NOMINAL
-        {
-            emitted_class = CLASSIFICATION_PENDING_IMPULSE;
-        }
-    }
-
-    a.ring_heads[s_idx] = (head + 1) % WAVEFORM_RING_CAPACITY;
-
-    // Check microseism periodic autocorrelation every 64 samples
-    if head.is_multiple_of(64) {
-        let max_r = filter::check_microseism_autocorrelation(
-            &a.waveforms,
-            s_idx,
-            1,
-            head,
-            WAVEFORM_RING_CAPACITY,
-        );
-        if max_r > 0.85 {
-            a.clock_mask[s_idx] = 1;
-            a.nope_mask[s_idx] = 0;
-        } else {
-            a.clock_mask[s_idx] = 0;
-            a.nope_mask[s_idx] = 1;
-        }
-    }
-
-    emitted_class
+    safe_core::push_sample(a, station_idx, raw_sample, dt, out_opt)
 }
 
 /// Processes a slice of waveform samples for a given station and band.
 ///
 /// # Safety
 /// `arena` must be a valid, 64-byte aligned, non-null pointer to an initialized `QuakeSnailArena`.
-/// `samples` must point to an aligned array of at least `count` readable contiguous `f32` elements.
+/// `samples` must point to an aligned array of at least `count` readable contiguous `f32` elements
+/// that does not overlap `arena`.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_process_station_waveform(
     arena: *mut QuakeSnailArena,
@@ -536,42 +514,37 @@ pub unsafe extern "C" fn quakesnail_process_station_waveform(
     samples: *const f32,
     count: usize,
 ) -> i32 {
-    let a = match arena_as_mut(arena) {
-        Some(ptr) => ptr,
-        None => return -1,
-    };
-    if station_idx >= a.num_stations || station_idx >= MAX_STATIONS || band_idx >= NUM_BANDS {
+    if !is_aligned_non_null(arena) {
+        return -1;
+    }
+    if station_idx >= MAX_STATIONS || band_idx >= NUM_BANDS {
         return -2;
     }
     if count == 0 {
+        let a = &mut *arena;
+        if station_idx >= a.num_stations {
+            return -2;
+        }
         return CLASSIFICATION_NOMINAL;
     }
-    if !is_aligned_non_null(samples) || count > (isize::MAX as usize) / core::mem::size_of::<f32>()
+    let sample_bytes = match checked_byte_len::<f32>(count) {
+        Some(bytes) => bytes,
+        None => return -2,
+    };
+    if !is_aligned_non_null(samples)
+        || ranges_overlap(
+            arena as *const u8,
+            core::mem::size_of::<QuakeSnailArena>(),
+            samples as *const u8,
+            sample_bytes,
+        )
     {
         return -2;
     }
 
+    let a = &mut *arena;
     let input_slice = core::slice::from_raw_parts(samples, count);
-    let fs = a.channel_states[station_idx][band_idx].sample_rate_hz;
-    let coeffs = filter::get_default_band_coeffs(band_idx, fs);
-    let is_quar = a.clock_mask[station_idx] != 0;
-
-    let mut last_class = CLASSIFICATION_NOMINAL;
-    for &s in input_slice {
-        let event = filter::process_channel_sample(
-            s,
-            &coeffs,
-            &mut a.channel_states[station_idx][band_idx],
-            is_quar,
-        );
-        let head = a.ring_heads[station_idx] % WAVEFORM_RING_CAPACITY;
-        let buf_offset = (station_idx * NUM_BANDS + band_idx) * WAVEFORM_RING_CAPACITY;
-        a.waveforms[buf_offset + head] = event.sample_val;
-        a.ring_heads[station_idx] = (head + 1) % WAVEFORM_RING_CAPACITY;
-        last_class = event.classification;
-    }
-
-    last_class
+    safe_core::process_station_waveform(a, station_idx, band_idx, input_slice)
 }
 
 /// Associates recorded phase picks into event clusters.
@@ -581,101 +554,112 @@ pub unsafe extern "C" fn quakesnail_process_station_waveform(
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_associate_phases(
     arena: *mut QuakeSnailArena,
-    _max_clusters: usize,
+    max_clusters: usize,
 ) -> i32 {
     let a = match arena_as_mut(arena) {
         Some(ptr) => ptr,
         None => return -1,
     };
-    associate::associate_picks_in_arena(
-        &mut a.picks,
-        a.num_picks,
-        &mut a.clusters,
-        &mut a.num_clusters,
-        &a.stations,
-        &a.triad_tensor,
-    )
+    safe_core::associate_phases(a, max_clusters)
 }
 
 /// Associates phase wavefronts using an optional custom cascade tensor.
 ///
 /// # Safety
 /// `arena` must be a valid, 64-byte aligned, non-null pointer to an initialized `QuakeSnailArena`.
-/// If non-null, `w_rec` must point to `CASCADE_DIM^3` contiguous aligned readable `f32` elements.
-/// If non-null, `out_cluster` must point to valid aligned writable memory for a `ClusterSlot`.
+/// If non-null, `w_rec` must point to `CASCADE_DIM^3` contiguous aligned readable `f32` elements
+/// disjoint from `arena` and `out_cluster`.
+/// If non-null, `out_cluster` must point to valid aligned writable memory for a `ClusterSlot`
+/// disjoint from `arena` and `w_rec`.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_associate_wavefronts(
     arena: *mut QuakeSnailArena,
     w_rec: *const f32,
     out_cluster: *mut ClusterSlot,
 ) -> i32 {
-    let a = match arena_as_mut(arena) {
-        Some(ptr) => ptr,
-        None => return -1,
-    };
-    if !out_cluster.is_null() && !is_aligned_non_null(out_cluster) {
+    if !is_aligned_non_null(arena) {
         return -1;
     }
-    if !w_rec.is_null() {
-        if !is_aligned_non_null(w_rec) {
-            return -1;
-        }
-        let w_slice = core::slice::from_raw_parts(w_rec, CASCADE_DIM * CASCADE_DIM * CASCADE_DIM);
-        if w_slice.iter().any(|v| !v.is_finite()) {
-            return -3;
-        }
-        a.triad_tensor.copy_from_slice(w_slice);
+    let arena_bytes = core::mem::size_of::<QuakeSnailArena>();
+    let w_bytes = W_REC_LEN * core::mem::size_of::<f32>();
+    let cluster_bytes = core::mem::size_of::<ClusterSlot>();
+
+    if !out_cluster.is_null()
+        && (!is_aligned_non_null(out_cluster)
+            || ranges_overlap(
+                arena as *const u8,
+                arena_bytes,
+                out_cluster as *const u8,
+                cluster_bytes,
+            ))
+    {
+        return -1;
     }
-    let res = associate::associate_picks_in_arena(
-        &mut a.picks,
-        a.num_picks,
-        &mut a.clusters,
-        &mut a.num_clusters,
-        &a.stations,
-        &a.triad_tensor,
-    );
-    if res > 0 && !out_cluster.is_null() && a.num_clusters > 0 {
-        *out_cluster = a.clusters[a.num_clusters - 1];
+    if !w_rec.is_null()
+        && (!is_aligned_non_null(w_rec)
+            || ranges_overlap(arena as *const u8, arena_bytes, w_rec as *const u8, w_bytes)
+            || (!out_cluster.is_null()
+                && ranges_overlap(
+                    w_rec as *const u8,
+                    w_bytes,
+                    out_cluster as *const u8,
+                    cluster_bytes,
+                )))
+    {
+        return -1;
     }
-    res
+
+    let a = &mut *arena;
+    let w_opt = if w_rec.is_null() {
+        None
+    } else {
+        Some(core::slice::from_raw_parts(w_rec, W_REC_LEN))
+    };
+    let out_opt = if out_cluster.is_null() {
+        None
+    } else {
+        Some(&mut *out_cluster)
+    };
+    safe_core::associate_wavefronts(a, w_opt, out_opt)
 }
 
 /// Inverts the hypocenter for the specified cluster.
 ///
 /// # Safety
 /// `arena` must be a valid, 64-byte aligned, non-null pointer to an initialized `QuakeSnailArena`.
-/// `out_hypo` must point to valid aligned writable memory for a `HypocenterResult`.
+/// `out_hypo` must point to valid aligned writable memory for a `HypocenterResult`
+/// disjoint from `arena`.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_invert_hypocenter(
     arena: *mut QuakeSnailArena,
     cluster_idx: usize,
     out_hypo: *mut HypocenterResult,
 ) -> i32 {
-    let a = match arena_as_mut(arena) {
-        Some(ptr) => ptr,
-        None => return -1,
-    };
-    if cluster_idx >= a.num_clusters || cluster_idx >= MAX_CLUSTERS || !is_aligned_non_null(out_hypo)
+    if !is_aligned_non_null(arena) {
+        return -1;
+    }
+    if !is_aligned_non_null(out_hypo)
+        || ranges_overlap(
+            arena as *const u8,
+            core::mem::size_of::<QuakeSnailArena>(),
+            out_hypo as *const u8,
+            core::mem::size_of::<HypocenterResult>(),
+        )
     {
         return -2;
     }
-    invert::invert_cluster_hypocenter(
-        &a.picks,
-        a.num_picks,
-        &a.clusters[cluster_idx],
-        &a.stations,
-        0.1,
-        12,
-        &mut *out_hypo,
-    )
+    let a = &*arena;
+    safe_core::invert_hypocenter(a, cluster_idx, &mut *out_hypo)
 }
 
 /// Inverts the hypocenter using damped Huber-IRLS.
 ///
 /// # Safety
 /// `arena` must be a valid, 64-byte aligned, non-null pointer to an initialized `QuakeSnailArena`.
-/// If non-null, `out_lat_lon_depth_time` must point to at least 4 aligned writable `f32` elements.
-/// If non-null, `out_covariance_3x3` must point to at least 9 aligned writable `f32` elements.
+/// If non-null, `out_lat_lon_depth_time` must point to at least 4 aligned writable `f32` elements
+/// disjoint from `arena` and `out_covariance_3x3`.
+/// If non-null, `out_covariance_3x3` must point to at least 9 aligned writable `f32` elements
+/// disjoint from `arena` and `out_lat_lon_depth_time`.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_invert_hypocenter_huber(
     arena: *mut QuakeSnailArena,
@@ -685,64 +669,64 @@ pub unsafe extern "C" fn quakesnail_invert_hypocenter_huber(
     out_lat_lon_depth_time: *mut f32,
     out_covariance_3x3: *mut f32,
 ) -> i32 {
-    let a = match arena_as_mut(arena) {
-        Some(ptr) => ptr,
-        None => return -1,
-    };
-    if cluster_idx < 0 || !lambda_ridge.is_finite() || lambda_ridge < 0.0 || max_iter <= 0 {
-        return -2;
+    if !is_aligned_non_null(arena) {
+        return -1;
     }
-    let c_idx = cluster_idx as usize;
-    if c_idx >= a.num_clusters || c_idx >= MAX_CLUSTERS {
-        return -2;
-    }
-    if (!out_lat_lon_depth_time.is_null() && !is_aligned_non_null(out_lat_lon_depth_time))
-        || (!out_covariance_3x3.is_null() && !is_aligned_non_null(out_covariance_3x3))
+    let arena_bytes = core::mem::size_of::<QuakeSnailArena>();
+    let params_bytes = 4 * core::mem::size_of::<f32>();
+    let cov_bytes = 9 * core::mem::size_of::<f32>();
+
+    if !out_lat_lon_depth_time.is_null()
+        && (!is_aligned_non_null(out_lat_lon_depth_time)
+            || ranges_overlap(
+                arena as *const u8,
+                arena_bytes,
+                out_lat_lon_depth_time as *const u8,
+                params_bytes,
+            ))
     {
         return -1;
     }
-    let mut hypo_res = HypocenterResult::default();
-    let ret = invert::invert_cluster_hypocenter(
-        &a.picks,
-        a.num_picks,
-        &a.clusters[c_idx],
-        &a.stations,
-        lambda_ridge,
-        max_iter,
-        &mut hypo_res,
-    );
-    if ret == 0 {
-        if !out_lat_lon_depth_time.is_null() {
-            let out_slice = core::slice::from_raw_parts_mut(out_lat_lon_depth_time, 4);
-            out_slice[0] = hypo_res.lat_deg;
-            out_slice[1] = hypo_res.lon_deg;
-            out_slice[2] = hypo_res.depth_km;
-            out_slice[3] = hypo_res.origin_time_s as f32;
-        }
-        if !out_covariance_3x3.is_null() {
-            let out_cov = core::slice::from_raw_parts_mut(out_covariance_3x3, 9);
-            // Copy 3x3 block from 4x4
-            out_cov[0] = hypo_res.cov_matrix[0];
-            out_cov[1] = hypo_res.cov_matrix[1];
-            out_cov[2] = hypo_res.cov_matrix[2];
-            out_cov[3] = hypo_res.cov_matrix[4];
-            out_cov[4] = hypo_res.cov_matrix[5];
-            out_cov[5] = hypo_res.cov_matrix[6];
-            out_cov[6] = hypo_res.cov_matrix[8];
-            out_cov[7] = hypo_res.cov_matrix[9];
-            out_cov[8] = hypo_res.cov_matrix[10];
-        }
+    if !out_covariance_3x3.is_null()
+        && (!is_aligned_non_null(out_covariance_3x3)
+            || ranges_overlap(
+                arena as *const u8,
+                arena_bytes,
+                out_covariance_3x3 as *const u8,
+                cov_bytes,
+            )
+            || (!out_lat_lon_depth_time.is_null()
+                && ranges_overlap(
+                    out_lat_lon_depth_time as *const u8,
+                    params_bytes,
+                    out_covariance_3x3 as *const u8,
+                    cov_bytes,
+                )))
+    {
+        return -1;
     }
-    ret
+
+    let a = &*arena;
+    let out_params = if out_lat_lon_depth_time.is_null() {
+        None
+    } else {
+        Some(&mut *(out_lat_lon_depth_time as *mut [f32; 4]))
+    };
+    let out_cov = if out_covariance_3x3.is_null() {
+        None
+    } else {
+        Some(&mut *(out_covariance_3x3 as *mut [f32; 9]))
+    };
+    safe_core::invert_hypocenter_huber(a, cluster_idx, lambda_ridge, max_iter, out_params, out_cov)
 }
 
 /// Computes 3D pseudo-bending raytracing across 1D PREM + slab.
 ///
 /// # Safety
 /// `src_xyz` and `rcv_xyz` must each point to at least 3 aligned readable `f32` elements.
-/// `out_travel_time` must point to a valid aligned writable `f32`.
+/// `out_travel_time` must point to a valid aligned writable `f32` disjoint from inputs and `out_ray_xyz`.
 /// If non-null, `out_ray_xyz` must point to at least `num_nodes.clamp(8, RAY_DISCRETIZATION) * 3`
-/// aligned writable `f32` elements.
+/// aligned writable `f32` elements disjoint from inputs and `out_travel_time`.
 #[no_mangle]
 pub unsafe extern "C" fn quakesnail_raytrace_prem_slab(
     src_xyz: *const f32,
@@ -766,39 +750,51 @@ pub unsafe extern "C" fn quakesnail_raytrace_prem_slab(
     if !slab_dip_deg.is_finite() || !slab_azimuth_deg.is_finite() || num_nodes <= 0 {
         return -2;
     }
-    let src = core::slice::from_raw_parts(src_xyz, 3);
-    let rcv = core::slice::from_raw_parts(rcv_xyz, 3);
-    if src.iter().any(|v| !v.is_finite()) || rcv.iter().any(|v| !v.is_finite()) {
-        return -2;
-    }
 
     let n = num_nodes.clamp(8, RAY_DISCRETIZATION as i32) as usize;
-    let mut nodes_buf = [0.0f32; RAY_DISCRETIZATION * 3];
-    let mut tt = 0.0f32;
+    let xyz3_bytes = 3 * core::mem::size_of::<f32>();
+    let tt_bytes = core::mem::size_of::<f32>();
+    let ray_bytes = n * 3 * core::mem::size_of::<f32>();
 
-    invert::trace_pseudo_bending_prem_slab(
-        src[0],
-        src[1],
-        src[2],
-        rcv[0],
-        rcv[1],
-        rcv[2],
+    if ranges_overlap(out_travel_time as *const u8, tt_bytes, src_xyz as *const u8, xyz3_bytes)
+        || ranges_overlap(out_travel_time as *const u8, tt_bytes, rcv_xyz as *const u8, xyz3_bytes)
+    {
+        return -1;
+    }
+    if !out_ray_xyz.is_null()
+        && (ranges_overlap(out_ray_xyz as *const u8, ray_bytes, src_xyz as *const u8, xyz3_bytes)
+            || ranges_overlap(out_ray_xyz as *const u8, ray_bytes, rcv_xyz as *const u8, xyz3_bytes)
+            || ranges_overlap(
+                out_ray_xyz as *const u8,
+                ray_bytes,
+                out_travel_time as *const u8,
+                tt_bytes,
+            ))
+    {
+        return -1;
+    }
+
+    let src_slice = core::slice::from_raw_parts(src_xyz, 3);
+    let rcv_slice = core::slice::from_raw_parts(rcv_xyz, 3);
+    let src_arr = [src_slice[0], src_slice[1], src_slice[2]];
+    let rcv_arr = [rcv_slice[0], rcv_slice[1], rcv_slice[2]];
+
+    let out_ray = if out_ray_xyz.is_null() {
+        None
+    } else {
+        Some(core::slice::from_raw_parts_mut(out_ray_xyz, n * 3))
+    };
+    safe_core::raytrace_prem_slab(
+        &src_arr,
+        &rcv_arr,
         phase,
         slab_dip_deg,
         slab_azimuth_deg,
-        n,
-        &mut nodes_buf[..n * 3],
-        &mut tt,
-    );
-
-    if !out_ray_xyz.is_null() {
-        let out_slice = core::slice::from_raw_parts_mut(out_ray_xyz, n * 3);
-        out_slice.copy_from_slice(&nodes_buf[..n * 3]);
-    }
-    *out_travel_time = tt;
-    0
+        out_ray,
+        num_nodes,
+        &mut *out_travel_time,
+    )
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -807,8 +803,16 @@ mod tests {
     #[test]
     fn test_arena_size_under_2mb() {
         let size = core::mem::size_of::<QuakeSnailArena>();
-        std::println!("QuakeSnailArena size: {} bytes ({:.2} MB)", size, size as f64 / (1024.0 * 1024.0));
-        assert!(size <= 2_097_152, "QuakeSnailArena exceeded 2.0 MB SRAM limit: {}", size);
+        std::println!(
+            "QuakeSnailArena size: {} bytes ({:.2} MB)",
+            size,
+            size as f64 / (1024.0 * 1024.0)
+        );
+        assert!(
+            size <= 2_097_152,
+            "QuakeSnailArena exceeded 2.0 MB SRAM limit: {}",
+            size
+        );
     }
 
     #[test]
@@ -845,12 +849,10 @@ mod tests {
 
         // Send a single-sample isolated packet spike (telemetry glitch)
         let ev_spike = filter::process_channel_sample(100.0, &coeffs, &mut state, false);
-        // At sample t, it enters PENDING_IMPULSE without creating a false pick!
         assert_eq!(ev_spike.classification, CLASSIFICATION_PENDING_IMPULSE);
 
         // Next sample t+1 drops back down to baseline
         let ev_next = filter::process_channel_sample(0.01, &coeffs, &mut state, false);
-        // Morse impulse gate and deferral detect isolated glint and reject!
         assert_eq!(ev_next.classification, CLASSIFICATION_GLINT_REJECTED);
     }
 
@@ -881,7 +883,8 @@ mod tests {
         for i in 0..CASCADE_DIM {
             for j in 0..CASCADE_DIM {
                 for k in 0..CASCADE_DIM {
-                    w[i * CASCADE_DIM * CASCADE_DIM + j * CASCADE_DIM + k] = ((i + 1) * (j + 2) * (k + 3)) as f32 * 0.01;
+                    w[i * CASCADE_DIM * CASCADE_DIM + j * CASCADE_DIM + k] =
+                        ((i + 1) * (j + 2) * (k + 3)) as f32 * 0.01;
                 }
             }
         }
@@ -892,31 +895,28 @@ mod tests {
 
         associate::evaluate_so_c_triad(&w, &u, &v, &mut bw);
 
-        // Compute inner product <v, B_W(u, v)>
         let mut dot = 0.0f32;
         for k in 0..CASCADE_DIM {
             dot += v[k] * bw[k];
         }
         std::println!("<v, B_W(u, v)> = {:.2e}", dot);
-        assert!(dot.abs() < 1e-6, "so(C) triad tangent orthogonality violated: {}", dot);
+        assert!(
+            dot.abs() < 1e-6,
+            "so(C) triad tangent orthogonality violated: {}",
+            dot
+        );
     }
 
     #[test]
     fn test_so6_kelvin_mandel_orthogonality_and_trace() {
-        // Create 3D rotation matrix (rotation around Z by 30 deg, X by 45 deg)
         let theta = 30.0f32.to_radians();
         let cos_t = fast_cos(theta);
         let sin_t = fast_sin(theta);
-        let r_so3 = [
-            cos_t, -sin_t, 0.0,
-            sin_t,  cos_t, 0.0,
-            0.0,    0.0,   1.0,
-        ];
+        let r_so3 = [cos_t, -sin_t, 0.0, sin_t, cos_t, 0.0, 0.0, 0.0, 1.0];
 
         let mut rotor = [0.0f32; 36];
         invert::compute_so6_kelvin_mandel_rotor(&r_so3, &mut rotor);
 
-        // Verify M^T M = I_6
         for r in 0..6 {
             for c in 0..6 {
                 let mut dot = 0.0f32;
@@ -924,7 +924,13 @@ mod tests {
                     dot += rotor[k * 6 + r] * rotor[k * 6 + c];
                 }
                 let expected = if r == c { 1.0 } else { 0.0 };
-                assert!((dot - expected).abs() < 1e-5, "M^T M != I at ({}, {}): {}", r, c, dot);
+                assert!(
+                    (dot - expected).abs() < 1e-5,
+                    "M^T M != I at ({}, {}): {}",
+                    r,
+                    c,
+                    dot
+                );
             }
         }
     }
@@ -938,10 +944,15 @@ mod tests {
         let mut nodes = [0.0f32; RAY_DISCRETIZATION * 3];
         let mut travel_time = 0.0f32;
         invert::trace_pseudo_bending_prem_slab(
-            35.0, 139.0, 30.0,
-            36.0, 140.0, 0.0,
+            35.0,
+            139.0,
+            30.0,
+            36.0,
+            140.0,
+            0.0,
             0,
-            45.0, 90.0,
+            45.0,
+            90.0,
             16,
             &mut nodes[..16 * 3],
             &mut travel_time,
@@ -973,9 +984,18 @@ mod tests {
             let arena = quakesnail_arena_new();
             assert!(!arena.is_null());
             assert_eq!((arena as usize) % 64, 0);
-            assert_eq!(quakesnail_register_station(arena, 1, f32::NAN, 139.0, 0.0), -3);
-            assert_eq!(quakesnail_register_station(arena, 1, 35.0, f32::INFINITY, 0.0), -3);
-            assert_eq!(quakesnail_push_sample(arena, -1, 0.1, 0.02, core::ptr::null_mut()), -2);
+            assert_eq!(
+                quakesnail_register_station(arena, 1, f32::NAN, 139.0, 0.0),
+                -3
+            );
+            assert_eq!(
+                quakesnail_register_station(arena, 1, 35.0, f32::INFINITY, 0.0),
+                -3
+            );
+            assert_eq!(
+                quakesnail_push_sample(arena, -1, 0.1, 0.02, core::ptr::null_mut()),
+                -2
+            );
             assert_eq!(
                 quakesnail_raytrace_prem_slab(
                     core::ptr::null(),
@@ -1015,7 +1035,10 @@ mod tests {
         let b: [f32; 19] = core::array::from_fn(|i| ((i as f32) * 0.37).sin());
         let expected: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
         let got = math::dot_f32(&a, &b);
-        assert!((got - expected).abs() < 1e-5, "dot_f32 mismatch: got={got}, expected={expected}");
+        assert!(
+            (got - expected).abs() < 1e-5,
+            "dot_f32 mismatch: got={got}, expected={expected}"
+        );
 
         for &x in &[-10.0f32, -1.5, -0.01, 0.0, 0.01, 1.5, 10.0] {
             let rel = (math::fast_exp(x) - x.exp()).abs() / x.exp().max(1e-30);
