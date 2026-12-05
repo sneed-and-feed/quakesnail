@@ -1,7 +1,7 @@
 //! Multi-band biquad filtering, Beltrami spike preservation, 3-point discrete Morse impulse gating,
 //! 1-sample causal deferral, and microseism quarantine (H_clock (+) H_nope).
 
-#![allow(dead_code)]
+#![forbid(unsafe_code)]
 
 use crate::{
     StationChannelState, CLASSIFICATION_GLINT_REJECTED, CLASSIFICATION_NOMINAL,
@@ -137,7 +137,7 @@ fn step_biquad_and_sta_lta(
         }
         state.ratio = 1.0;
     } else {
-        state.impulse_counter += 1;
+        state.impulse_counter = state.impulse_counter.saturating_add(1);
         state.sta = alpha_sta * state.sta + (1.0 - alpha_sta) * abs_y;
         state.lta = alpha_lta * state.lta + (1.0 - alpha_lta) * abs_y;
         state.ratio = state.sta / (state.lta + 1e-6);
