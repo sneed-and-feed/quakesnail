@@ -1270,11 +1270,14 @@ fn safe_core_c_abi_parity_and_defensive_ffi_guards() {
         assert_eq!(quakesnail_push_sample(mis_arena, 0, 0.0, 0.02, ptr::null_mut()), -1);
         assert_eq!(quakesnail_associate_phases(mis_arena, 4), -1);
 
-        let mut mis_buf = [0u8; 256];
-        let mis_pick = mis_buf.as_mut_ptr().add(1) as *mut PickSlot;
-        let mis_f32 = mis_buf.as_mut_ptr().add(1) as *mut f32;
-        let mis_cluster = mis_buf.as_mut_ptr().add(1) as *mut ClusterSlot;
-        let mis_hypo = mis_buf.as_mut_ptr().add(1) as *mut HypocenterResult;
+        #[repr(align(64))]
+        struct AlignedScratch([u8; 256]);
+        let mut mis_buf = AlignedScratch([0u8; 256]);
+        let mis_base = mis_buf.0.as_mut_ptr().add(1);
+        let mis_pick = mis_base as *mut PickSlot;
+        let mis_f32 = mis_base as *mut f32;
+        let mis_cluster = mis_base as *mut ClusterSlot;
+        let mis_hypo = mis_base as *mut HypocenterResult;
 
         assert_eq!(quakesnail_push_sample(ffi_ptr, 0, 0.1, 0.02, mis_pick), -1);
         assert_eq!(quakesnail_process_station_waveform(ffi_ptr, 0, 0, mis_f32, 4), -2);
