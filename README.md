@@ -6,11 +6,12 @@
 [![Python: 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
 [![Prover: Lean 4](https://img.shields.io/badge/formalization-Lean_4-purple.svg)](formalization/OcclusionTriad.lean)
 [![Kernel: no_std Rust SIMD](https://img.shields.io/badge/kernel-no_std_Rust_SIMD-red.svg)](rust/quakesnail_rs)
+[![Tier 1 Verified](https://img.shields.io/badge/Tier_1-Miri_0_UB_%7C_12_PBT_%7C_6%2F6_Mutants-00c853.svg?style=flat-square)](rust/quakesnail_rs/tests/pbt_invariants.rs)
 [![Memory: < 2.0 MB SRAM](https://img.shields.io/badge/memory-<%202.0%20MB%20SRAM-green.svg)](results/darksnail_atlas_receipts.json)
 
 **Live Hosted 3D Tactical Studio (Cloudflare Workers):** [https://quakesnail.sneed-and-feed.workers.dev](https://quakesnail.sneed-and-feed.workers.dev)
 
-QuakeSnail is an open, next-generation real-time earthquake monitoring, phase-association, 3D travel-time hypocenter inversion, and Earthquake Early Warning (EEW) engine backed by a compiled `#[no_std]` Rust SIMD kernel, spatially indexed municipality intensity engine, and portable zero-install WebGL2 3D Globe and Tactical Studio workstation.
+QuakeSnail is an open, next-generation real-time earthquake monitoring, phase-association, 3D travel-time hypocenter inversion, and Earthquake Early Warning (EEW) engine backed by a Tier 1 verified `#![no_std]` Rust Quad-SIMD kernel (`#![forbid(unsafe_code)]` across all 5 domain modules including `src/safe_core.rs`, isolated `src/simd.rs` leaves, thin defensive C-ABI shims in `src/lib.rs`, `10` lib + `12` Lean-theorem PBT invariants in `tests/pbt_invariants.rs`, Miri `0` UB, `6/6` mutation kill rate, and a parallel `rust-miri-and-pbt` CI gate), spatially indexed municipality intensity engine, and portable zero-install WebGL2 3D Globe and Tactical Studio workstation.
 
 QuakeSnail replaces the legacy monolithic Java `GlobalQuake` codebase, strictly eliminates unscientific population exposure multipliers ("number of people felt" counters), upgrades the global and regional municipal spatial indexing pipeline (>180x speedup), and unifies machine-checked mathematical physics and systems primitives (`formalization/OcclusionTriad.lean`).
 
@@ -362,9 +363,18 @@ print(f"Phase: {ray.phase_name}, Travel Time: {ray.travel_time_s:.2f} s, Length:
 
 ## 9. Verification & Test Suite
 
-Run the full referee evaluation test suite:
+Run the Rust Tier 1 verification gates (`10` lib + `12` Lean-theorem PBT invariants, Miri `0` UB, `6/6` mutation audit, automated in the parallel `rust-miri-and-pbt` CI job), GFM math linter, and referee evaluation test suite:
 
 ```bash
+# 1. Rust Tier 1 release unit + Lean-theorem PBT suite (10 lib + 12 PBT) & Miri 0-UB check
+cargo test --manifest-path rust/quakesnail_rs/Cargo.toml --release
+cargo +nightly miri test --manifest-path rust/quakesnail_rs/Cargo.toml --lib
+cargo +nightly miri test --manifest-path rust/quakesnail_rs/Cargo.toml --test pbt_invariants
+
+# 2. 22-rule GFM / KaTeX math audit
+python scripts/audit_gfm_math.py README.md docs/ARCHITECTURE.md docs/VERIFICATION_AND_AUDIT.md
+
+# 3. Referee evaluation & native C-ABI parity test suite
 python -m pytest tests/test_referee.py -v
 ```
 
@@ -393,7 +403,7 @@ All 58 tests pass unconditionally, demonstrating:
   author       = {Cohen, Noah},
   title        = {QuakeSnail: Real-Time 3D Earthquake Monitoring, Phase-Triad Association and Early Warning Engine},
   year         = {2026},
-  version      = {0.1.0},
+  version      = {0.1.2},
   url          = {https://github.com/sneed-and-feed/quakesnail}
 }
 ```

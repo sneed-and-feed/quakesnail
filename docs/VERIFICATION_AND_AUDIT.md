@@ -1,6 +1,6 @@
 # QuakeSnail Verification & Empirical Test Suite Specification
 
-**Package Version**: `QuakeSnail v0.1.0`  
+**Package Version**: `QuakeSnail v0.1.2`  
 **Verification Scope**: Lean 4 (`formalization/OcclusionTriad.lean`), `#![no_std]` Rust SIMD (`rust/quakesnail_rs`), and Python E2E (`tests/`)
 
 ---

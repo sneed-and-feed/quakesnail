@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 __author__ = "Noah Cohen"
 __license__ = "CC0-1.0"
 

@@ -952,10 +952,13 @@ quakesnail/
 │   └── quakesnail_rs/
 │       ├── Cargo.toml            # #![no_std] crate, optional std for tests
 │       ├── .cargo/config.toml
-│       └── src/
-│           └── lib.rs            # QuakeSnailArena, SIMD biquads, Morse gate, C-ABI extern "C"
+│       ├── src/
+│       │   ├── lib.rs            # QuakeSnailArena (1,758,016 B) & 12 hardened C-ABI exports
+│       │   ├── safe_core.rs      # #![forbid(unsafe_code)] safe domain core (with filter/associate/invert/math)
+│       │   └── simd.rs           # Isolated target_feature-gated Quad-SIMD leaves
+│       └── tests/pbt_invariants.rs # 12 Lean-theorem & C-ABI property tests (Miri 0-UB, 6/6 mutants)
 ├── quakesnail/
-│   ├── __init__.py               # Package metadata, __version__ = "0.1.0"
+│   ├── __init__.py               # Package metadata, __version__ = "0.1.2"
 │   ├── __main__.py               # CLI entrypoint dispatch
 │   ├── _quakesnail_native.py     # Ctypes bridge & auto-compilation harness
 │   ├── core.py                   # Pure Python reference implementations for verification

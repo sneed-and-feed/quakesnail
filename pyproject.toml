@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quakesnail"
-version = "0.1.1"
+version = "0.1.2"
 description = "QuakeSnail: Real-time 3D earthquake monitoring, phase-triad association, 3D travel-time hypocenter inversion, and EEW tactical studio"
 authors = [
     { name = "Noah Cohen" },
