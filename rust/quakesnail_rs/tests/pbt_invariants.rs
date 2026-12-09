@@ -458,14 +458,16 @@ fn thm2b_so_c_breaks_swallow_tie_and_prevents_s_wave_split() {
     }
     arena.num_picks = 4;
 
+    let mut nc = arena.num_clusters as usize;
     let assoc = associate_picks_in_arena(
         &mut arena.picks,
-        arena.num_picks,
+        arena.num_picks as usize,
         &mut arena.clusters,
-        &mut arena.num_clusters,
+        &mut nc,
         &arena.stations,
         &arena.triad_tensor,
     );
+    arena.num_clusters = nc as u64;
     assert_eq!(assoc, 4);
     assert_eq!(arena.num_clusters, 1, "S-wave arrivals must not split into phantom cluster");
     for pick in arena.picks.iter().take(4) {
@@ -730,7 +732,7 @@ fn thm4_damped_normal_coercivity_invert_4x4_and_depth_bounds() {
                     _pad: 0,
                 };
             }
-            arena.num_picks = offsets.len();
+            arena.num_picks = offsets.len() as u64;
             arena.clusters[0] = ClusterSlot {
                 cluster_id: 1,
                 lat_deg: lat0,
@@ -746,7 +748,7 @@ fn thm4_damped_normal_coercivity_invert_4x4_and_depth_bounds() {
             let mut hypo = HypocenterResult::default();
             let rc = invert_cluster_hypocenter(
                 &arena.picks,
-                arena.num_picks,
+                arena.num_picks as usize,
                 &arena.clusters[0],
                 &arena.stations,
                 lam,

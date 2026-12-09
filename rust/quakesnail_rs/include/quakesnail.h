@@ -2,7 +2,7 @@
  * @file quakesnail.h
  * @brief Unified ANSI C99/C11/C++17 C-ABI Header for sneed-and-feed/quakesnail.
  *
- * Exposes all 12 allocation-free #![no_std] Rust Quad-SIMD seismic engine
+ * Exposes all 13 allocation-free #![no_std] Rust Quad-SIMD seismic engine
  * symbols, fixed 64-byte aligned QuakeSnailArena geometry (< 2.0 MB SRAM),
  * multi-band biquad & 3-point discrete Morse impulse gating, so(C) triad
  * phase association, 3D PREM+slab pseudo-bending raytracing, and damped
@@ -75,7 +75,8 @@ extern "C" {
 #define QUAKESNAIL_CASCADE_DIM 8
 #define QUAKESNAIL_SCRATCH_BUFFER_BYTES 65536
 #define QUAKESNAIL_ARENA_MAX_BYTES 2097152
-#define QUAKESNAIL_ARENA_SIZE_BYTES_64 1758016
+#define QUAKESNAIL_ARENA_SIZE_BYTES 1758016
+#define QUAKESNAIL_ARENA_SIZE_BYTES_64 QUAKESNAIL_ARENA_SIZE_BYTES
 
 /* 1-Sample Causal Deferral & Morse Gate Classification Codes */
 #define QUAKESNAIL_CLASSIFICATION_NOMINAL 0
@@ -170,23 +171,24 @@ typedef struct HypocenterResult {
 
 /**
  * Static Pre-Allocated Seismic Arena (< 2.0 MB fixed SRAM, 0 heap allocations).
- * 64-byte cache-line aligned for Broadcom BCM2712 Cortex-A76 / x86_64 AVX2 / NEON.
- * Exact size on 64-bit platforms: 1,758,016 bytes (27,469 64-byte cache lines).
+ * 64-byte cache-line aligned for Broadcom BCM2712 Cortex-A76 / x86_64 AVX2 / NEON / WASM32.
+ * Uses explicit fixed-width uint64_t counters/indices for exact 32-bit WASM32 / 64-bit ABI parity:
+ * 1,758,016 bytes (27,469 64-byte cache lines).
  */
 typedef struct QUAKESNAIL_STRUCT_ALIGN64 QuakeSnailArena {
     QUAKESNAIL_MEMBER_ALIGN64 StationSlot stations[QUAKESNAIL_MAX_STATIONS];
-    size_t num_stations;
+    uint64_t num_stations;
 
     float waveforms[QUAKESNAIL_MAX_STATIONS * QUAKESNAIL_NUM_BANDS * QUAKESNAIL_WAVEFORM_RING_CAPACITY];
-    size_t ring_heads[QUAKESNAIL_MAX_STATIONS];
+    uint64_t ring_heads[QUAKESNAIL_MAX_STATIONS];
 
     StationChannelState channel_states[QUAKESNAIL_MAX_STATIONS][QUAKESNAIL_NUM_BANDS];
 
     PickSlot picks[QUAKESNAIL_MAX_PICKS];
-    size_t num_picks;
+    uint64_t num_picks;
 
     ClusterSlot clusters[QUAKESNAIL_MAX_CLUSTERS];
-    size_t num_clusters;
+    uint64_t num_clusters;
 
     float ray_nodes_xyz[QUAKESNAIL_MAX_RAYS * QUAKESNAIL_RAY_DISCRETIZATION * 3];
     float travel_times[QUAKESNAIL_MAX_RAYS];
@@ -207,8 +209,8 @@ QUAKESNAIL_STATIC_ASSERT(sizeof(ClusterSlot) == 56, "ClusterSlot size must be 56
 QUAKESNAIL_STATIC_ASSERT(sizeof(StationChannelState) == 48, "StationChannelState size must be 48 bytes");
 QUAKESNAIL_STATIC_ASSERT(sizeof(HypocenterResult) == 120, "HypocenterResult size must be 120 bytes");
 QUAKESNAIL_STATIC_ASSERT(sizeof(QuakeSnailArena) <= QUAKESNAIL_ARENA_MAX_BYTES, "QuakeSnailArena must fit under 2.0 MB SRAM");
-#if defined(UINTPTR_MAX) && (UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL)
-QUAKESNAIL_STATIC_ASSERT(sizeof(QuakeSnailArena) == QUAKESNAIL_ARENA_SIZE_BYTES_64, "QuakeSnailArena 64-bit size must be 1,758,016 bytes");
+#if defined(__wasm32__) || (defined(UINTPTR_MAX) && (UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL))
+QUAKESNAIL_STATIC_ASSERT(sizeof(QuakeSnailArena) == QUAKESNAIL_ARENA_SIZE_BYTES, "QuakeSnailArena size must be 1,758,016 bytes across 64-bit native & wasm32");
 #endif
 
 /* ========================================================================= */
@@ -240,7 +242,7 @@ void quakesnail_arena_reset(QuakeSnailArena *arena);
 size_t quakesnail_get_arena_size_bytes(void);
 
 /* ========================================================================= */
-/* Stage 1: Station Registration, Filtering & 1-Sample Causal Deferral (3)   */
+/* Stage 1: Station Registration, Filtering & 1-Sample Causal Deferral (4)   */
 /* ========================================================================= */
 
 /**
@@ -293,6 +295,33 @@ int32_t quakesnail_process_station_waveform(
     size_t band_idx,
     const float *samples,
     size_t count
+);
+
+/**
+ * @brief Processes a contiguous batch of raw waveform samples across all 3 filter bands,
+ *        Beltrami/Morse impulse gating, 1-sample causal deferral, and periodic microseism
+ *        quarantine in a single C-ABI call, stamping exact arrival timestamps.
+ * @param arena 64-byte aligned pointer to an initialized QuakeSnailArena.
+ * @param station_idx Station index in [0, num_stations).
+ * @param samples Pointer to @p count contiguous aligned f32 samples (disjoint from @p arena).
+ * @param count Number of samples in the batch.
+ * @param start_time_s Timestamp (seconds) of `samples[0]`.
+ * @param dt Sample interval in seconds (defaults to 50 Hz if non-positive or non-finite).
+ * @param out_picks Optional caller buffer receiving up to @p max_out_picks emitted PickSlots.
+ * @param max_out_picks Capacity of @p out_picks buffer.
+ * @param out_num_picks Optional pointer receiving total picks emitted during this batch.
+ * @return Last QUAKESNAIL_CLASSIFICATION_* code (>= 0), -1 on invalid arena/output ptr, -2 on invalid args.
+ */
+int32_t quakesnail_push_samples_batch(
+    QuakeSnailArena *arena,
+    int32_t station_idx,
+    const float *samples,
+    size_t count,
+    double start_time_s,
+    float dt,
+    PickSlot *out_picks,
+    size_t max_out_picks,
+    uint32_t *out_num_picks
 );
 
 /* ========================================================================= */

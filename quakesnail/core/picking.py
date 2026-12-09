@@ -173,7 +173,8 @@ class WaveformPicker:
         self.dt = 1.0 / self.sample_rate_hz
         self.base_threshold = float(base_threshold)
         self.use_native = use_native
-        self.engine = QuakeSnailCoreEngine(force_python=not use_native)
+        self.engine = QuakeSnailCoreEngine(force_python=not use_native, isolated_arena=True)
+        self._native_batch_calls = 0
 
         self.stations: Dict[str, int] = {}  # station_code -> station_idx
         self.states: Dict[str, StationFilterState] = {}
@@ -402,15 +403,50 @@ class WaveformPicker:
         station_code: str,
         waveform: np.ndarray,
         start_time_s: float = 0.0,
+        dt: Optional[float] = None,
     ) -> List[Pick]:
-        """Feed a contiguous chunk of waveform samples and return any detected picks."""
+        """Feed a contiguous chunk of waveform samples and return any detected picks.
+
+        Dispatches directly to the batched Rust C-ABI (`quakesnail_push_samples_batch`)
+        when the native library is active, eliminating per-sample Python loops.
+        """
+        arr = np.ascontiguousarray(waveform, dtype=np.float32)
+        if arr.size == 0:
+            return []
+        if station_code not in self.stations:
+            self.register_station(station_code)
+
+        dt_eff = float(self.dt if dt is None else dt)
+        if self.use_native and self.engine.use_native:
+            s_idx = self.stations[station_code]
+            _, raw_picks = self.engine.push_samples_batch(
+                s_idx, arr, float(start_time_s), dt_eff, max_picks=64
+            )
+            self._native_batch_calls += 1
+            picks_found: List[Pick] = []
+            for p_dict in raw_picks:
+                pick = Pick(
+                    pick_id=f"PK_{self._next_pick_id:04d}",
+                    station_code=station_code,
+                    arrival_time_s=float(p_dict["arrival_time_s"]),
+                    phase_type=int(p_dict["phase_type"]),
+                    snr=float(p_dict["snr"]),
+                    amplitude_m=float(p_dict["amplitude_m"]),
+                    period_s=float(p_dict["period_s"]),
+                    classification=GateClassification(int(p_dict["classification"])),
+                )
+                self._next_pick_id += 1
+                self.picks.append(pick)
+                picks_found.append(pick)
+            return picks_found
+
         picks_found = []
-        t = start_time_s
-        for s in waveform:
+        t = float(start_time_s)
+        for s in arr:
             _, pick = self.feed_sample(station_code, float(s), t)
             if pick:
                 picks_found.append(pick)
-            t += self.dt
+            t += dt_eff
         return picks_found
 
     def _check_microseism(self, buffer: np.ndarray) -> bool:

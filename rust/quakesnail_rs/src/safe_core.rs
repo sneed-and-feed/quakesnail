@@ -55,10 +55,10 @@ pub fn register_station(
     if !lat_deg.is_finite() || !lon_deg.is_finite() || !alt_m.is_finite() {
         return -3;
     }
-    if arena.num_stations >= MAX_STATIONS {
+    if (arena.num_stations as usize) >= MAX_STATIONS {
         return -2;
     }
-    let idx = arena.num_stations;
+    let idx = arena.num_stations as usize;
     arena.stations[idx] = StationSlot {
         station_id,
         lat_deg,
@@ -87,7 +87,7 @@ pub fn push_sample(
         return -2;
     }
     let s_idx = station_idx as usize;
-    if s_idx >= arena.num_stations || s_idx >= MAX_STATIONS {
+    if s_idx >= (arena.num_stations as usize) || s_idx >= MAX_STATIONS {
         return -2;
     }
 
@@ -96,7 +96,7 @@ pub fn push_sample(
     } else {
         50.0
     };
-    let head = arena.ring_heads[s_idx] % WAVEFORM_RING_CAPACITY;
+    let head = (arena.ring_heads[s_idx] as usize) % WAVEFORM_RING_CAPACITY;
     let is_quar = arena.clock_mask[s_idx] != 0;
 
     let mut emitted_class = CLASSIFICATION_NOMINAL;
@@ -115,25 +115,25 @@ pub fn push_sample(
 
         if event.classification == CLASSIFICATION_P_WAVE_ONSET && band == 0 {
             emitted_class = CLASSIFICATION_P_WAVE_ONSET;
-            if arena.num_picks < MAX_PICKS {
-                let p_idx = arena.num_picks;
-                let pick = PickSlot {
-                    pick_id: (p_idx + 1) as i32,
-                    station_idx,
-                    phase_type: PHASE_P,
-                    arrival_time_s: 0.0,
-                    snr: event.snr,
-                    amplitude_m: event.amplitude,
-                    period_s: event.period_s,
-                    classification: CLASSIFICATION_P_WAVE_ONSET,
-                    active: 1,
-                    _pad: 0,
-                };
+            let p_idx = arena.num_picks as usize;
+            let pick = PickSlot {
+                pick_id: (p_idx + 1) as i32,
+                station_idx,
+                phase_type: PHASE_P,
+                arrival_time_s: 0.0,
+                snr: event.snr,
+                amplitude_m: event.amplitude,
+                period_s: event.period_s,
+                classification: CLASSIFICATION_P_WAVE_ONSET,
+                active: 1,
+                _pad: 0,
+            };
+            if p_idx < MAX_PICKS {
                 arena.picks[p_idx] = pick;
                 arena.num_picks += 1;
-                if let Some(dst) = out_pick.as_deref_mut() {
-                    *dst = pick;
-                }
+            }
+            if let Some(dst) = out_pick.as_deref_mut() {
+                *dst = pick;
             }
         } else if event.classification == CLASSIFICATION_GLINT_REJECTED && band == 0 {
             emitted_class = CLASSIFICATION_GLINT_REJECTED;
@@ -144,7 +144,7 @@ pub fn push_sample(
         }
     }
 
-    arena.ring_heads[s_idx] = (head + 1) % WAVEFORM_RING_CAPACITY;
+    arena.ring_heads[s_idx] = ((head + 1) % WAVEFORM_RING_CAPACITY) as u64;
 
     // Check microseism periodic autocorrelation every 64 samples
     if head.is_multiple_of(64) {
@@ -167,6 +167,56 @@ pub fn push_sample(
     emitted_class
 }
 
+/// Processes a contiguous batch of raw waveform samples across all 3 bands in one native call,
+/// maintaining exact sample-for-sample parity with [`push_sample`] and stamping arrival times.
+pub fn push_samples_batch(
+    arena: &mut QuakeSnailArena,
+    station_idx: i32,
+    samples: &[f32],
+    start_time_s: f64,
+    dt: f32,
+    out_picks: &mut [PickSlot],
+) -> (i32, u32) {
+    if station_idx < 0 {
+        return (-2, 0);
+    }
+    let s_idx = station_idx as usize;
+    if s_idx >= (arena.num_stations as usize) || s_idx >= MAX_STATIONS {
+        return (-2, 0);
+    }
+    if samples.is_empty() {
+        return (CLASSIFICATION_NOMINAL, 0);
+    }
+
+    let dt_eff = if dt.is_finite() && dt > 0.0 {
+        (dt as f64).clamp(1e-3, 1.0)
+    } else {
+        0.02_f64
+    };
+    let mut last_class = CLASSIFICATION_NOMINAL;
+    let mut emitted_count: u32 = 0;
+
+    for (i, &raw_sample) in samples.iter().enumerate() {
+        let mut pick_slot = PickSlot::EMPTY;
+        let prev_num_picks = arena.num_picks as usize;
+        last_class = push_sample(arena, station_idx, raw_sample, dt, Some(&mut pick_slot));
+        if pick_slot.active != 0 {
+            let arrival_t = start_time_s + (i as f64) * dt_eff;
+            pick_slot.arrival_time_s = arrival_t;
+            if prev_num_picks < MAX_PICKS && (arena.num_picks as usize) > prev_num_picks {
+                arena.picks[prev_num_picks].arrival_time_s = arrival_t;
+            }
+            let idx = emitted_count as usize;
+            if idx < out_picks.len() {
+                out_picks[idx] = pick_slot;
+            }
+            emitted_count = emitted_count.saturating_add(1);
+        }
+    }
+
+    (last_class, emitted_count)
+}
+
 /// Processes a contiguous slice of waveform samples for a given station and filter band.
 pub fn process_station_waveform(
     arena: &mut QuakeSnailArena,
@@ -174,7 +224,7 @@ pub fn process_station_waveform(
     band_idx: usize,
     samples: &[f32],
 ) -> i32 {
-    if station_idx >= arena.num_stations || station_idx >= MAX_STATIONS || band_idx >= NUM_BANDS {
+    if station_idx >= (arena.num_stations as usize) || station_idx >= MAX_STATIONS || band_idx >= NUM_BANDS {
         return -2;
     }
     if samples.is_empty() {
@@ -193,10 +243,10 @@ pub fn process_station_waveform(
             &mut arena.channel_states[station_idx][band_idx],
             is_quar,
         );
-        let head = arena.ring_heads[station_idx] % WAVEFORM_RING_CAPACITY;
+        let head = (arena.ring_heads[station_idx] as usize) % WAVEFORM_RING_CAPACITY;
         let buf_offset = (station_idx * NUM_BANDS + band_idx) * WAVEFORM_RING_CAPACITY;
         arena.waveforms[buf_offset + head] = event.sample_val;
-        arena.ring_heads[station_idx] = (head + 1) % WAVEFORM_RING_CAPACITY;
+        arena.ring_heads[station_idx] = ((head + 1) % WAVEFORM_RING_CAPACITY) as u64;
         last_class = event.classification;
     }
 
@@ -205,14 +255,17 @@ pub fn process_station_waveform(
 
 /// Associates recorded phase picks into earthquake clusters using the arena's `so(C)` triad tensor.
 pub fn associate_phases(arena: &mut QuakeSnailArena, _max_clusters: usize) -> i32 {
-    associate::associate_picks_in_arena(
+    let mut num_clusters_usize = arena.num_clusters as usize;
+    let res = associate::associate_picks_in_arena(
         &mut arena.picks,
-        arena.num_picks,
+        arena.num_picks as usize,
         &mut arena.clusters,
-        &mut arena.num_clusters,
+        &mut num_clusters_usize,
         &arena.stations,
         &arena.triad_tensor,
-    )
+    );
+    arena.num_clusters = num_clusters_usize as u64;
+    res
 }
 
 /// Associates wavefronts with an optional caller-supplied 8x8x8 `so(C)` cascade tensor.
@@ -232,17 +285,19 @@ pub fn associate_wavefronts(
         arena.triad_tensor.copy_from_slice(w_slice);
     }
 
+    let mut num_clusters_usize = arena.num_clusters as usize;
     let res = associate::associate_picks_in_arena(
         &mut arena.picks,
-        arena.num_picks,
+        arena.num_picks as usize,
         &mut arena.clusters,
-        &mut arena.num_clusters,
+        &mut num_clusters_usize,
         &arena.stations,
         &arena.triad_tensor,
     );
+    arena.num_clusters = num_clusters_usize as u64;
     if res > 0 && arena.num_clusters > 0 {
         if let Some(dst) = out_cluster {
-            *dst = arena.clusters[arena.num_clusters - 1];
+            *dst = arena.clusters[(arena.num_clusters as usize) - 1];
         }
     }
     res
@@ -254,12 +309,12 @@ pub fn invert_hypocenter(
     cluster_idx: usize,
     out_hypo: &mut HypocenterResult,
 ) -> i32 {
-    if cluster_idx >= arena.num_clusters || cluster_idx >= MAX_CLUSTERS {
+    if cluster_idx >= (arena.num_clusters as usize) || cluster_idx >= MAX_CLUSTERS {
         return -2;
     }
     invert::invert_cluster_hypocenter(
         &arena.picks,
-        arena.num_picks,
+        arena.num_picks as usize,
         &arena.clusters[cluster_idx],
         &arena.stations,
         0.1,
@@ -281,14 +336,14 @@ pub fn invert_hypocenter_huber(
         return -2;
     }
     let c_idx = cluster_idx as usize;
-    if c_idx >= arena.num_clusters || c_idx >= MAX_CLUSTERS {
+    if c_idx >= (arena.num_clusters as usize) || c_idx >= MAX_CLUSTERS {
         return -2;
     }
 
     let mut hypo_res = HypocenterResult::default();
     let ret = invert::invert_cluster_hypocenter(
         &arena.picks,
-        arena.num_picks,
+        arena.num_picks as usize,
         &arena.clusters[c_idx],
         &arena.stations,
         lambda_ridge,

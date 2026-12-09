@@ -46,13 +46,44 @@ class StationTrace:
         self.head = (self.head + 1) % self.capacity
         self.total_samples += 1
 
+    def append_batch(self, samples: np.ndarray, start_timestamp_s: float, dt: float) -> None:
+        """Vectorized circular ring-buffer append with zero Python per-sample loop."""
+        arr = np.asarray(samples, dtype=np.float32).reshape(-1)
+        n = int(arr.size)
+        if n == 0:
+            return
+        cap = self.capacity
+        if n >= cap:
+            tail = arr[-cap:]
+            t_tail = float(start_timestamp_s) + (np.arange(n - cap, n, dtype=np.float64) * float(dt))
+            self.buffer[:] = tail
+            self.timestamps[:] = t_tail
+            self.head = 0
+            self.total_samples += n
+            return
+
+        t_arr = float(start_timestamp_s) + (np.arange(n, dtype=np.float64) * float(dt))
+        end = self.head + n
+        if end <= cap:
+            self.buffer[self.head : end] = arr
+            self.timestamps[self.head : end] = t_arr
+        else:
+            first = cap - self.head
+            self.buffer[self.head :] = arr[:first]
+            self.timestamps[self.head :] = t_arr[:first]
+            rem = n - first
+            self.buffer[:rem] = arr[first:]
+            self.timestamps[:rem] = t_arr[first:]
+        self.head = end % cap
+        self.total_samples += n
+
     def get_recent(self, n_samples: int) -> Tuple[np.ndarray, np.ndarray]:
         """Retrieve the most recent n_samples (ordered chronologically)."""
         n = min(n_samples, min(self.capacity, self.total_samples))
         if n <= 0:
             return np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.float64)
 
-        indices = [(self.head - n + i) % self.capacity for i in range(n)]
+        indices = (self.head - n + np.arange(n, dtype=np.intp)) % self.capacity
         return self.buffer[indices], self.timestamps[indices]
 
 
@@ -147,37 +178,35 @@ class StreamingClient:
         self.associator.register_station(code, lat, lon, alt)
 
     def process_packet(self, packet: WaveformPacket) -> List[Pick]:
-        """Process an incoming waveform chunk and update hypocenters."""
+        """Process an incoming waveform chunk via batched Rust C-ABI and update hypocenters."""
         code = packet.station_code
         if code not in self.traces:
             self.register_station(code, 0.0, 0.0, 0.0)
 
         trace = self.traces[code]
         dt = 1.0 / packet.sample_rate_hz
-        t = packet.timestamp_s
+        samples = np.ascontiguousarray(packet.samples, dtype=np.float32)
 
-        new_picks = []
-        for s in packet.samples:
-            trace.append(s, t)
-            _, pick = self.picker.feed_sample(code, s, t)
-            if pick:
-                new_picks.append(pick)
-                # Attempt association
-                cluster = self.associator.associate_pick(pick)
-                if cluster and len(cluster.picks) >= 4:
-                    n_p = len(cluster.picks)
-                    c_id = cluster.cluster_id
-                    last_np = self._last_inversion_picks.get(c_id, 0)
-                    last_t = self._last_inversion_time.get(c_id, -1e9)
-                    # Debounce: invert on reaching 4 picks, then every 4 picks or at least 1.0s interval
-                    if last_np == 0 or (n_p - last_np >= 4) or (t - last_t >= 1.0):
-                        hypo = self.inverter.invert(cluster.picks, self.associator.station_coords)
-                        if hypo:
-                            self.active_hypocenters.append(hypo)
-                            self._last_inversion_picks[c_id] = n_p
-                            self._last_inversion_time[c_id] = t
-            t += dt
+        # Vectorized ring-buffer update + single batched C-ABI picker dispatch (no per-sample Python loop)
+        trace.append_batch(samples, packet.timestamp_s, dt)
+        new_picks = self.picker.feed_waveform(code, samples, start_time_s=packet.timestamp_s, dt=dt)
 
+        for pick in new_picks:
+            t_pick = pick.arrival_time_s
+            # Attempt association
+            cluster = self.associator.associate_pick(pick)
+            if cluster and len(cluster.picks) >= 4:
+                n_p = len(cluster.picks)
+                c_id = cluster.cluster_id
+                last_np = self._last_inversion_picks.get(c_id, 0)
+                last_t = self._last_inversion_time.get(c_id, -1e9)
+                # Debounce: invert on reaching 4 picks, then every 4 picks or at least 1.0s interval
+                if last_np == 0 or (n_p - last_np >= 4) or (t_pick - last_t >= 1.0):
+                    hypo = self.inverter.invert(cluster.picks, self.associator.station_coords)
+                    if hypo:
+                        self.active_hypocenters.append(hypo)
+                        self._last_inversion_picks[c_id] = n_p
+                        self._last_inversion_time[c_id] = t_pick
 
         return new_picks
 

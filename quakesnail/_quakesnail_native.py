@@ -17,6 +17,8 @@ from ctypes import (
     c_int32,
     c_size_t,
     c_uint8,
+    c_uint32,
+    c_uint64,
     byref,
 )
 import glob
@@ -137,20 +139,20 @@ class HypocenterResult(Structure):
     ]
 
 
-_ARENA_TAIL_PAD_BYTES = 24 if ctypes.sizeof(c_size_t) == 8 else 16
+_ARENA_TAIL_PAD_BYTES = 24
 
 
 class QuakeSnailArena(Structure):
     _fields_ = [
         ("stations", StationSlot * MAX_STATIONS),
-        ("num_stations", c_size_t),
+        ("num_stations", c_uint64),
         ("waveforms", c_float * (MAX_STATIONS * NUM_BANDS * WAVEFORM_RING_CAPACITY)),
-        ("ring_heads", c_size_t * MAX_STATIONS),
+        ("ring_heads", c_uint64 * MAX_STATIONS),
         ("channel_states", (StationChannelState * NUM_BANDS) * MAX_STATIONS),
         ("picks", PickSlot * MAX_PICKS),
-        ("num_picks", c_size_t),
+        ("num_picks", c_uint64),
         ("clusters", ClusterSlot * MAX_CLUSTERS),
-        ("num_clusters", c_size_t),
+        ("num_clusters", c_uint64),
         ("ray_nodes_xyz", c_float * (MAX_RAYS * RAY_DISCRETIZATION * 3)),
         ("travel_times", c_float * MAX_RAYS),
         ("ray_slowness", c_float * (MAX_RAYS * RAY_DISCRETIZATION)),
@@ -251,6 +253,19 @@ def _configure_signatures(lib: ctypes.CDLL) -> None:
         c_size_t,
     ]
     lib.quakesnail_process_station_waveform.restype = c_int32
+    if hasattr(lib, "quakesnail_push_samples_batch"):
+        lib.quakesnail_push_samples_batch.argtypes = [
+            POINTER(QuakeSnailArena),
+            c_int32,
+            POINTER(c_float),
+            c_size_t,
+            c_double,
+            c_float,
+            POINTER(PickSlot),
+            c_size_t,
+            POINTER(c_uint32),
+        ]
+        lib.quakesnail_push_samples_batch.restype = c_int32
     lib.quakesnail_associate_phases.argtypes = [POINTER(QuakeSnailArena), c_size_t]
     lib.quakesnail_associate_phases.restype = c_int32
     lib.quakesnail_associate_wavefronts.argtypes = [
@@ -508,7 +523,7 @@ def py_evaluate_so_c_triad(w_tensor: np.ndarray, u: np.ndarray, v: np.ndarray) -
 class QuakeSnailCoreEngine:
     """Unified engine manager wrapping QuakeSnailArena either via native Ctypes or Python fallback."""
 
-    def __init__(self, force_python: bool = False):
+    def __init__(self, force_python: bool = False, isolated_arena: bool = False):
         require_native = os.environ.get("TRIAD_REQUIRE_NATIVE", "0") == "1"
         native_ok = is_native_available()
         if require_native and not force_python and not native_ok:
@@ -517,19 +532,28 @@ class QuakeSnailCoreEngine:
                 "Run `cargo build --release --manifest-path rust/quakesnail_rs/Cargo.toml`."
             )
         self.use_native = native_ok and not force_python
+        self._isolated_arena = bool(isolated_arena)
         self._arena_ptr: Optional[ctypes.POINTER(QuakeSnailArena)] = None
         self._py_arena: Optional[QuakeSnailArena] = None
         self._py_arena_backing: Optional[ctypes.Array] = None
 
         if self.use_native:
-            self._arena_ptr = _NATIVE_LIB.quakesnail_arena_new()
+            if self._isolated_arena:
+                self._py_arena, self._py_arena_backing = allocate_aligned_arena()
+                self._arena_ptr = ctypes.pointer(self._py_arena)
+                _NATIVE_LIB.quakesnail_arena_reset(self._arena_ptr)
+            else:
+                self._arena_ptr = _NATIVE_LIB.quakesnail_arena_new()
         else:
             self._py_arena, self._py_arena_backing = allocate_aligned_arena()
 
     def __del__(self):
         if self.use_native and self._arena_ptr and _NATIVE_LIB:
             try:
-                _NATIVE_LIB.quakesnail_arena_free(self._arena_ptr)
+                if self._isolated_arena:
+                    _NATIVE_LIB.quakesnail_arena_reset(self._arena_ptr)
+                else:
+                    _NATIVE_LIB.quakesnail_arena_free(self._arena_ptr)
             except Exception:
                 pass
             self._arena_ptr = None
@@ -594,6 +618,96 @@ class QuakeSnailCoreEngine:
                 "classification": out_pick.classification,
             }
         return status, pick_dict
+
+    def process_station_waveform(
+        self,
+        station_idx: int,
+        band_idx: int,
+        samples: np.ndarray,
+    ) -> int:
+        """Process a contiguous float32 chunk for one station & band via native Rust C-ABI."""
+        arr = np.ascontiguousarray(samples, dtype=np.float32)
+        count = int(arr.size)
+        if self.use_native and self._arena_ptr:
+            ptr = arr.ctypes.data_as(POINTER(c_float)) if count > 0 else POINTER(c_float)()
+            return int(
+                _NATIVE_LIB.quakesnail_process_station_waveform(
+                    self._arena_ptr,
+                    c_size_t(station_idx),
+                    c_size_t(band_idx),
+                    ptr,
+                    c_size_t(count),
+                )
+            )
+        if not self._py_arena or station_idx >= int(self._py_arena.num_stations) or band_idx >= NUM_BANDS:
+            return -2
+        last_status = CLASSIFICATION_NOMINAL
+        dt = 1.0 / max(1.0, float(self._py_arena.channel_states[station_idx][band_idx].sample_rate_hz))
+        for val in arr:
+            last_status, _ = self.push_sample(station_idx, float(val), dt)
+        return last_status
+
+    def push_samples_batch(
+        self,
+        station_idx: int,
+        samples: np.ndarray,
+        start_time_s: float,
+        dt: float,
+        max_picks: int = 64,
+    ) -> Tuple[int, List[dict]]:
+        """Process a contiguous float32 chunk across all 3 bands in ONE native Rust C-ABI call."""
+        arr = np.ascontiguousarray(samples, dtype=np.float32)
+        count = int(arr.size)
+        if count == 0:
+            return CLASSIFICATION_NOMINAL, []
+
+        if self.use_native and self._arena_ptr and hasattr(_NATIVE_LIB, "quakesnail_push_samples_batch"):
+            cap = max(1, int(max_picks))
+            out_buf = (PickSlot * cap)()
+            out_count = c_uint32(0)
+            ptr = arr.ctypes.data_as(POINTER(c_float))
+            status = int(
+                _NATIVE_LIB.quakesnail_push_samples_batch(
+                    self._arena_ptr,
+                    c_int32(station_idx),
+                    ptr,
+                    c_size_t(count),
+                    c_double(float(start_time_s)),
+                    c_float(float(dt)),
+                    out_buf,
+                    c_size_t(cap),
+                    byref(out_count),
+                )
+            )
+            n_copy = min(int(out_count.value), cap)
+            picks: List[dict] = []
+            for k in range(n_copy):
+                p = out_buf[k]
+                if p.active != 0:
+                    picks.append(
+                        {
+                            "pick_id": int(p.pick_id),
+                            "station_idx": int(p.station_idx),
+                            "phase_type": int(p.phase_type),
+                            "arrival_time_s": float(p.arrival_time_s),
+                            "snr": float(p.snr),
+                            "amplitude_m": float(p.amplitude_m),
+                            "period_s": float(p.period_s),
+                            "classification": int(p.classification),
+                        }
+                    )
+            return status, picks
+
+        # Fallback when native batch symbol is unavailable or force_python=True
+        picks = []
+        last_status = CLASSIFICATION_NOMINAL
+        dt_eff = float(dt) if (math.isfinite(dt) and dt > 0.0) else 0.02
+        for i in range(count):
+            last_status, p_dict = self.push_sample(station_idx, float(arr[i]), dt_eff)
+            if p_dict is not None:
+                p_dict["arrival_time_s"] = float(start_time_s) + i * dt_eff
+                picks.append(p_dict)
+        return last_status, picks
 
     def _py_push_sample(self, station_idx: int, raw_sample: float, dt: float, out_pick: PickSlot) -> int:
         if not self._py_arena or station_idx >= self._py_arena.num_stations:

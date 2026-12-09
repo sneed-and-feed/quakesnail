@@ -185,26 +185,27 @@ pub struct HypocenterResult {
 }
 
 /// Static Pre-Allocated Seismic Arena (< 2.0 MB SRAM)
+/// Uses explicit fixed-width `u64` counters/indices for exact 32-bit WASM32 / 64-bit native ABI parity.
 #[repr(C, align(64))]
 pub struct QuakeSnailArena {
     // 1. Station Registry: 256 stations * 20 B = 5,120 B
     pub stations: [StationSlot; MAX_STATIONS],
-    pub num_stations: usize,
+    pub num_stations: u64,
 
     // 2. Waveform Ring-Buffers: 256 stations * 3 bands * 512 samples * 4 B = 1,572,864 B (1.50 MB)
     pub waveforms: [f32; MAX_STATIONS * NUM_BANDS * WAVEFORM_RING_CAPACITY],
-    pub ring_heads: [usize; MAX_STATIONS],
+    pub ring_heads: [u64; MAX_STATIONS],
 
     // 3. Station Processing States: 256 * 3 bands * 48 B = 36,864 B
     pub channel_states: [[StationChannelState; NUM_BANDS]; MAX_STATIONS],
 
     // 4. Detected Picks Pool: 128 picks * 48 B = 6,144 B
     pub picks: [PickSlot; MAX_PICKS],
-    pub num_picks: usize,
+    pub num_picks: u64,
 
     // 5. Active Earthquake Clusters: 16 clusters * 56 B = 896 B
     pub clusters: [ClusterSlot; MAX_CLUSTERS],
-    pub num_clusters: usize,
+    pub num_clusters: u64,
 
     // 6. Ray Coordinates & Inversion Scratchpad:
     // 64 rays * 64 nodes * 3 floats * 4 B = 49,152 B
@@ -283,7 +284,7 @@ impl StationChannelState {
     };
 }
 
-// Compile-time C-ABI layout & SRAM footprint verification (matches include/quakesnail.h)
+// Compile-time C-ABI layout & SRAM footprint verification (identical across 64-bit native & wasm32)
 const _: () = {
     assert!(core::mem::size_of::<StationSlot>() == 20);
     assert!(core::mem::size_of::<PickSlot>() == 48);
@@ -293,10 +294,13 @@ const _: () = {
     assert!(core::mem::align_of::<QuakeSnailArena>() == 64);
     assert!(core::mem::size_of::<QuakeSnailArena>() <= 2_097_152);
     assert!(core::mem::size_of::<QuakeSnailArena>().is_multiple_of(64));
+    assert!(core::mem::size_of::<QuakeSnailArena>() == 1_758_016);
+    assert!(core::mem::offset_of!(QuakeSnailArena, num_stations) == 5_120);
+    assert!(core::mem::offset_of!(QuakeSnailArena, waveforms) == 5_128);
+    assert!(core::mem::offset_of!(QuakeSnailArena, ring_heads) == 1_577_992);
+    assert!(core::mem::offset_of!(QuakeSnailArena, num_picks) == 1_623_048);
+    assert!(core::mem::offset_of!(QuakeSnailArena, num_clusters) == 1_623_952);
 };
-
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(core::mem::size_of::<QuakeSnailArena>() == 1_758_016);
 
 impl QuakeSnailArena {
     pub const fn new() -> Self {
@@ -304,7 +308,7 @@ impl QuakeSnailArena {
             stations: [StationSlot::EMPTY; MAX_STATIONS],
             num_stations: 0,
             waveforms: [0.0f32; MAX_STATIONS * NUM_BANDS * WAVEFORM_RING_CAPACITY],
-            ring_heads: [0usize; MAX_STATIONS],
+            ring_heads: [0u64; MAX_STATIONS],
             channel_states: [[StationChannelState::EMPTY; NUM_BANDS]; MAX_STATIONS],
             picks: [PickSlot::EMPTY; MAX_PICKS],
             num_picks: 0,
@@ -522,7 +526,7 @@ pub unsafe extern "C" fn quakesnail_process_station_waveform(
     }
     if count == 0 {
         let a = &mut *arena;
-        if station_idx >= a.num_stations {
+        if station_idx >= a.num_stations as usize {
             return -2;
         }
         return CLASSIFICATION_NOMINAL;
@@ -545,6 +549,124 @@ pub unsafe extern "C" fn quakesnail_process_station_waveform(
     let a = &mut *arena;
     let input_slice = core::slice::from_raw_parts(samples, count);
     safe_core::process_station_waveform(a, station_idx, band_idx, input_slice)
+}
+
+/// Processes a contiguous batch of raw waveform samples for one station across all 3 filter bands,
+/// Beltrami/Morse impulse gating, 1-sample causal deferral, and periodic microseism quarantine.
+///
+/// Stamps emitted `PickSlot`s with exact arrival timestamps (`start_time_s + i * dt`) and writes
+/// up to `max_out_picks` into `out_picks`, storing the total emitted count in `*out_num_picks`.
+///
+/// # Safety
+/// `arena` must be a valid 64-byte aligned pointer to an initialized `QuakeSnailArena`.
+/// When `count > 0`, `samples` must point to `count` aligned readable `f32` elements disjoint from `arena`.
+/// When `out_picks` is non-null and `max_out_picks > 0`, it must point to `max_out_picks` writable aligned `PickSlot`s
+/// disjoint from `arena` and `samples`. When `out_num_picks` is non-null, it must be aligned and disjoint.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn quakesnail_push_samples_batch(
+    arena: *mut QuakeSnailArena,
+    station_idx: i32,
+    samples: *const f32,
+    count: usize,
+    start_time_s: f64,
+    dt: f32,
+    out_picks: *mut PickSlot,
+    max_out_picks: usize,
+    out_num_picks: *mut u32,
+) -> i32 {
+    if !is_aligned_non_null(arena) {
+        return -1;
+    }
+    if station_idx < 0 || (station_idx as usize) >= MAX_STATIONS {
+        return -2;
+    }
+    let arena_bytes = core::mem::size_of::<QuakeSnailArena>();
+    if !out_num_picks.is_null()
+        && (!is_aligned_non_null(out_num_picks)
+            || ranges_overlap(
+                arena as *const u8,
+                arena_bytes,
+                out_num_picks as *const u8,
+                core::mem::size_of::<u32>(),
+            ))
+    {
+        return -1;
+    }
+    if !out_picks.is_null() && max_out_picks > 0 {
+        let Some(picks_bytes) = checked_byte_len::<PickSlot>(max_out_picks) else {
+            return -2;
+        };
+        if !is_aligned_non_null(out_picks)
+            || ranges_overlap(
+                arena as *const u8,
+                arena_bytes,
+                out_picks as *const u8,
+                picks_bytes,
+            )
+            || (!out_num_picks.is_null()
+                && ranges_overlap(
+                    out_picks as *const u8,
+                    picks_bytes,
+                    out_num_picks as *const u8,
+                    core::mem::size_of::<u32>(),
+                ))
+        {
+            return -1;
+        }
+    }
+    if count == 0 {
+        let a = &mut *arena;
+        if (station_idx as usize) >= a.num_stations as usize {
+            return -2;
+        }
+        if !out_num_picks.is_null() {
+            *out_num_picks = 0;
+        }
+        return CLASSIFICATION_NOMINAL;
+    }
+    let Some(sample_bytes) = checked_byte_len::<f32>(count) else {
+        return -2;
+    };
+    if !is_aligned_non_null(samples)
+        || ranges_overlap(
+            arena as *const u8,
+            arena_bytes,
+            samples as *const u8,
+            sample_bytes,
+        )
+        || (!out_picks.is_null()
+            && max_out_picks > 0
+            && ranges_overlap(
+                samples as *const u8,
+                sample_bytes,
+                out_picks as *const u8,
+                max_out_picks * core::mem::size_of::<PickSlot>(),
+            ))
+        || (!out_num_picks.is_null()
+            && ranges_overlap(
+                samples as *const u8,
+                sample_bytes,
+                out_num_picks as *const u8,
+                core::mem::size_of::<u32>(),
+            ))
+    {
+        return -2;
+    }
+
+    let a = &mut *arena;
+    let input_slice = core::slice::from_raw_parts(samples, count);
+    let picks_out_slice = if out_picks.is_null() || max_out_picks == 0 {
+        &mut [][..]
+    } else {
+        core::slice::from_raw_parts_mut(out_picks, max_out_picks)
+    };
+    let (last_class, n_emitted) =
+        safe_core::push_samples_batch(a, station_idx, input_slice, start_time_s, dt, picks_out_slice);
+    if !out_num_picks.is_null() {
+        *out_num_picks = n_emitted;
+    }
+    last_class
 }
 
 /// Associates recorded phase picks into event clusters.
@@ -970,8 +1092,65 @@ mod tests {
         assert_eq!(core::mem::size_of::<StationChannelState>(), 48);
         assert_eq!(core::mem::size_of::<HypocenterResult>(), 120);
         assert_eq!(core::mem::size_of::<QuakeSnailArena>() % 64, 0);
-        #[cfg(target_pointer_width = "64")]
         assert_eq!(core::mem::size_of::<QuakeSnailArena>(), 1_758_016);
+    }
+
+    #[test]
+    fn test_push_samples_batch_parity_with_push_sample() {
+        let mut samples = [0.01f32; 160];
+        // Isolated 1-sample glitch at index 110 (must be rejected)
+        samples[110] = 100.0;
+        // Genuine sustained P-wave onset starting at index 130
+        for s in &mut samples[130..150] {
+            *s = 12.0;
+        }
+
+        let alloc_arena = || -> std::boxed::Box<QuakeSnailArena> {
+            let layout = core::alloc::Layout::new::<QuakeSnailArena>();
+            let ptr = unsafe { std::alloc::alloc_zeroed(layout) as *mut QuakeSnailArena };
+            assert!(!ptr.is_null());
+            let mut b = unsafe { std::boxed::Box::from_raw(ptr) };
+            b.reset();
+            b
+        };
+        let mut arena_single = alloc_arena();
+        let mut arena_batch = alloc_arena();
+        let s1 = safe_core::register_station(&mut arena_single, 1, 35.0, 139.0, 0.0);
+        let s2 = safe_core::register_station(&mut arena_batch, 1, 35.0, 139.0, 0.0);
+        assert_eq!(s1, 0);
+        assert_eq!(s2, 0);
+
+        let mut single_picks: std::vec::Vec<PickSlot> = std::vec::Vec::new();
+        let mut last_single = CLASSIFICATION_NOMINAL;
+        for (i, &val) in samples.iter().enumerate() {
+            let mut p = PickSlot::EMPTY;
+            last_single = safe_core::push_sample(&mut arena_single, 0, val, 0.02, Some(&mut p));
+            if p.active != 0 {
+                p.arrival_time_s = 100.0 + (i as f64) * (0.02f32 as f64);
+                single_picks.push(p);
+            }
+        }
+
+        let mut batch_picks_buf = [PickSlot::EMPTY; 32];
+        let (last_batch, n_batch) = safe_core::push_samples_batch(
+            &mut arena_batch,
+            0,
+            &samples,
+            100.0,
+            0.02,
+            &mut batch_picks_buf,
+        );
+
+        assert_eq!(last_batch, last_single);
+        assert_eq!(n_batch as usize, single_picks.len());
+        assert!(n_batch >= 1, "Expected genuine P-wave onset pick in batch");
+        assert_eq!(arena_batch.ring_heads[0], arena_single.ring_heads[0]);
+        assert_eq!(arena_batch.channel_states[0], arena_single.channel_states[0]);
+        for k in 0..(n_batch as usize) {
+            assert_eq!(batch_picks_buf[k].snr, single_picks[k].snr);
+            assert_eq!(batch_picks_buf[k].amplitude_m, single_picks[k].amplitude_m);
+            assert!((batch_picks_buf[k].arrival_time_s - single_picks[k].arrival_time_s).abs() < 1e-9);
+        }
     }
 
     #[test]
