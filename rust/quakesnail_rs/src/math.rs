@@ -2,6 +2,11 @@
 //!
 //! SIMD leaf helpers (`fast_sqrt`, `fast_sqrt_f64`, `dot_f32`) are isolated in
 //! `crate::simd` and re-exported here so this module remains `#![forbid(unsafe_code)]`.
+//!
+//! Under Miri (`cfg(miri)`), transcendentals use the deterministic `#![no_std]`
+//! pure-Rust implementations so Miri's intentional non-deterministic ULP
+//! perturbation of host `libm` intrinsics cannot break bit-exact parity checks,
+//! while also auditing the `#![no_std]` math kernels for UB.
 
 #![forbid(unsafe_code)]
 
@@ -46,11 +51,11 @@ pub fn fast_ln(x: f32) -> f32 {
 
 #[inline(always)]
 pub fn fast_log10(x: f32) -> f32 {
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "std", not(miri)))]
     {
         x.log10()
     }
-    #[cfg(not(feature = "std"))]
+    #[cfg(any(not(feature = "std"), miri))]
     {
         fast_ln(x) * core::f32::consts::LOG10_E
     }
@@ -58,11 +63,11 @@ pub fn fast_log10(x: f32) -> f32 {
 
 #[inline(always)]
 pub fn fast_exp(x: f32) -> f32 {
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "std", not(miri)))]
     {
         x.exp()
     }
-    #[cfg(not(feature = "std"))]
+    #[cfg(any(not(feature = "std"), miri))]
     {
         if x.is_nan() {
             return f32::NAN;
@@ -99,11 +104,11 @@ pub fn fast_exp(x: f32) -> f32 {
 
 #[inline(always)]
 pub fn fast_cos(x: f32) -> f32 {
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "std", not(miri)))]
     {
         x.cos()
     }
-    #[cfg(not(feature = "std"))]
+    #[cfg(any(not(feature = "std"), miri))]
     {
         if !x.is_finite() {
             return f32::NAN;
@@ -139,11 +144,11 @@ pub fn fast_cos(x: f32) -> f32 {
 
 #[inline(always)]
 pub fn fast_sin(x: f32) -> f32 {
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "std", not(miri)))]
     {
         x.sin()
     }
-    #[cfg(not(feature = "std"))]
+    #[cfg(any(not(feature = "std"), miri))]
     {
         if !x.is_finite() {
             return f32::NAN;
@@ -189,11 +194,11 @@ pub fn abs_f64(x: f64) -> f64 {
 
 #[inline(always)]
 pub fn fast_atan2(y: f32, x: f32) -> f32 {
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "std", not(miri)))]
     {
         y.atan2(x)
     }
-    #[cfg(not(feature = "std"))]
+    #[cfg(any(not(feature = "std"), miri))]
     {
         if y.is_nan() || x.is_nan() {
             return f32::NAN;
@@ -252,11 +257,11 @@ pub fn fast_atan2(y: f32, x: f32) -> f32 {
 
 #[inline(always)]
 pub fn fast_acos(x: f32) -> f32 {
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "std", not(miri)))]
     {
         x.acos()
     }
-    #[cfg(not(feature = "std"))]
+    #[cfg(any(not(feature = "std"), miri))]
     {
         if x.is_nan() {
             return f32::NAN;
